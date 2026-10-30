@@ -2,9 +2,13 @@ package com.librilux.app.data.parser
 
 import android.content.ContentResolver
 import android.net.Uri
+import com.librilux.app.data.storage.EpubImageCache
 import com.librilux.app.domain.model.BookChapter
 import com.librilux.app.domain.model.BookFormat
+import com.librilux.app.domain.model.ChapterBlock
+import com.librilux.app.domain.model.InlineStyleSpan
 import com.librilux.app.domain.model.ParsedBookContent
+import com.librilux.app.domain.model.RichTextStyles
 import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -18,9 +22,30 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * Lightweight native content parser for reflowable ebook formats (`EPUB`, `MOBI`, `AZW`, `AZW3`, `TXT`, `HTML`).
- * Extracts structured [BookChapter]s and paragraphs with zero third-party reader SDKs.
+ * Extracts structured [BookChapter]s with rich inline formatting (`bold`, `italic`, `underline`, etc.)
+ * and embedded EPUB images (`<img>`, `<svg><image>`) with zero third-party reader SDKs.
  */
 object BookContentParser {
+
+    // Pre-compiled regexes for fast reuse across chapters
+    private val CSS_COMMENT_REGEX = Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
+    private val CSS_RULE_REGEX = Regex("""([^{}]+)\{([^{}]+)\}""")
+    private val CSS_CLASS_SELECTOR_REGEX = Regex("""\.([A-Za-z0-9_-]+)""")
+    private val STYLE_BLOCK_REGEX = Regex("""<style\b[^>]*>(.*?)</style>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val NAV_LINK_REGEX = Regex(
+        """<a\b[^>]+href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val HTML_CHAPTER_SPLIT_REGEX = Regex(
+        """(?:<mbp:pagebreak\s*/?>|(?=<h[12]\b[^>]*>))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TXT_PARAGRAPH_SPLIT_REGEX = Regex("""\n\s*\n+""")
+    private val WHITESPACE_COLLAPSE_REGEX = Regex("""\s+""")
+    private val TXT_CHAPTER_HEADING_REGEX = Regex(
+        """^(?:CHAPTER|BOOK|PART|PROLOGUE|EPILOGUE|ACT|VOLUME)\b.*$""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun parseBookContent(
         contentResolver: ContentResolver,
@@ -64,30 +89,53 @@ object BookContentParser {
     }
 
     /**
-     * Parses an EPUB archive stream into ordered [BookChapter]s based on the OPF `<spine>`
-     * and maps chapter titles from the NCX (`toc.ncx`), EPUB 3 `<nav>`, or HTML headings.
+     * Parses an EPUB archive stream into ordered [BookChapter]s based on the OPF `<spine>`,
+     * maps chapter titles from NCX/Nav, extracts CSS typography rules, and caches embedded images.
      */
     internal fun parseEpubStream(
         inputStream: InputStream,
         fallbackTitle: String
     ): ParsedBookContent {
-        val entries = mutableMapOf<String, ByteArray>()
+        val textEntries = mutableMapOf<String, ByteArray>()
+        val imageAspectRatios = mutableMapOf<String, Float>()
+        val cssClassStyles = mutableMapOf<String, Int>()
+
         ZipInputStream(inputStream).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
-                    val name = entry.name.replace('\\', '/')
+                    val name = normalizeZipPath(entry.name)
                     val lower = name.lowercase()
-                    val isTextOrXml = lower.endsWith(".opf") ||
-                        lower.endsWith(".ncx") ||
-                        lower.endsWith(".xhtml") ||
-                        lower.endsWith(".html") ||
-                        lower.endsWith(".htm") ||
-                        lower.endsWith(".xml")
-                    if (isTextOrXml) {
-                        val bytes = readBoundedBytes(zis, maxBytes = 8 * 1024 * 1024)
-                        if (bytes != null) {
-                            entries[name] = bytes
+                    when {
+                        lower.endsWith(".opf") ||
+                            lower.endsWith(".ncx") ||
+                            lower.endsWith(".xhtml") ||
+                            lower.endsWith(".html") ||
+                            lower.endsWith(".htm") ||
+                            lower.endsWith(".xml") -> {
+                            val bytes = readBoundedBytes(zis, maxBytes = 8 * 1024 * 1024)
+                            if (bytes != null) {
+                                textEntries[name] = bytes
+                            }
+                        }
+                        lower.endsWith(".css") -> {
+                            val bytes = readBoundedBytes(zis, maxBytes = 2 * 1024 * 1024)
+                            if (bytes != null) {
+                                parseCssStyles(String(bytes, Charsets.UTF_8), cssClassStyles)
+                            }
+                        }
+                        lower.endsWith(".jpg") ||
+                            lower.endsWith(".jpeg") ||
+                            lower.endsWith(".png") ||
+                            lower.endsWith(".webp") ||
+                            lower.endsWith(".gif") ||
+                            lower.endsWith(".bmp") -> {
+                            val bytes = readBoundedBytes(zis, maxBytes = 10 * 1024 * 1024)
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val aspect = EpubImageCache.readImageAspectRatio(bytes)
+                                imageAspectRatios[name] = aspect
+                                EpubImageCache.putCompressedImage(name, bytes)
+                            }
                         }
                     }
                 }
@@ -96,10 +144,10 @@ object BookContentParser {
             }
         }
 
-        val hasDrm = entries.keys.any {
+        val hasDrm = textEntries.keys.any {
             it.equals("META-INF/rights.xml", ignoreCase = true) ||
                 (it.equals("META-INF/encryption.xml", ignoreCase = true) &&
-                    String(entries[it] ?: ByteArray(0)).contains("EncryptedData"))
+                    String(textEntries[it] ?: ByteArray(0)).contains("EncryptedData"))
         }
         if (hasDrm) {
             return ParsedBookContent(
@@ -109,16 +157,17 @@ object BookContentParser {
             )
         }
 
-        val containerBytes = entries.entries.firstOrNull {
+        val containerBytes = textEntries.entries.firstOrNull {
             it.key.equals("META-INF/container.xml", ignoreCase = true)
         }?.value
 
         val opfPath = containerBytes?.let { EpubMetadataParser.extractOpfPathFromContainer(it) }
-            ?: entries.keys.firstOrNull { it.lowercase().endsWith(".opf") }
+            ?.let { normalizeZipPath(it) }
+            ?: textEntries.keys.firstOrNull { it.lowercase().endsWith(".opf") }
             ?: return ParsedBookContent(emptyList(), errorMessage = "Missing OPF package in EPUB.")
 
-        val opfBytes = entries[opfPath]
-            ?: entries.entries.firstOrNull { it.key.equals(opfPath, ignoreCase = true) }?.value
+        val opfBytes = textEntries[opfPath]
+            ?: textEntries.entries.firstOrNull { it.key.equals(opfPath, ignoreCase = true) }?.value
             ?: return ParsedBookContent(emptyList(), errorMessage = "Cannot read OPF package in EPUB.")
 
         val opfDir = opfPath.substringBeforeLast('/', "")
@@ -153,13 +202,13 @@ object BookContentParser {
         // 2. Parse NCX / Nav TOC labels mapped by normalized path
         val pathToTocTitle = mutableMapOf<String, String>()
         if (ncxHref != null) {
-            val ncxBytes = resolveZipEntry(ncxHref, opfDir, entries)
+            val ncxBytes = resolveZipEntry(ncxHref, opfDir, textEntries)
             if (ncxBytes != null) {
                 parseNcxTocMap(ncxBytes, opfDir, ncxHref, pathToTocTitle)
             }
         }
         if (navHref != null) {
-            val navBytes = resolveZipEntry(navHref, opfDir, entries)
+            val navBytes = resolveZipEntry(navHref, opfDir, textEntries)
             if (navBytes != null) {
                 parseNavTocMap(navBytes, opfDir, navHref, pathToTocTitle)
             }
@@ -177,7 +226,6 @@ object BookContentParser {
             spineHrefs.add(href)
         }
 
-        // Fallback if spine was empty
         if (spineHrefs.isEmpty()) {
             spineHrefs.addAll(
                 idToHref.values.filter {
@@ -189,17 +237,25 @@ object BookContentParser {
 
         val chapters = mutableListOf<BookChapter>()
         for (href in spineHrefs) {
-            val bytes = resolveZipEntry(href, opfDir, entries) ?: continue
-            val resolvedKey = normalizeZipPath(if (opfDir.isEmpty()) href else "$opfDir/$href")
+            val bytes = resolveZipEntry(href, opfDir, textEntries) ?: continue
+            val cleanHref = decodeUrlPath(href.substringBefore('#'))
+            val resolvedKey = normalizeZipPath(if (opfDir.isEmpty()) cleanHref else "$opfDir/$cleanHref")
+            val chapterDir = resolvedKey.substringBeforeLast('/', "")
+
             val tocTitle = pathToTocTitle[resolvedKey]
                 ?: pathToTocTitle[resolvedKey.substringBefore('#')]
                 ?: pathToTocTitle.entries.firstOrNull {
-                    it.key.endsWith("/${href.substringBefore('#')}", ignoreCase = true)
+                    it.key.endsWith("/$cleanHref", ignoreCase = true)
                 }?.value
 
             val html = String(bytes, Charsets.UTF_8)
-            val extracted = extractHtmlHeadingAndParagraphs(html)
-            if (extracted.paragraphs.isEmpty()) continue
+            val extracted = extractHtmlHeadingAndParagraphs(
+                html = html,
+                chapterDir = chapterDir,
+                cssClassStyles = cssClassStyles,
+                imageAspectRatios = imageAspectRatios
+            )
+            if (extracted.blocks.isEmpty()) continue
 
             val chapterIndex = chapters.size
             val chapterTitle = tocTitle?.takeIf { it.isNotBlank() }
@@ -210,7 +266,8 @@ object BookContentParser {
                 BookChapter(
                     index = chapterIndex,
                     title = chapterTitle,
-                    paragraphs = extracted.paragraphs
+                    paragraphs = extracted.paragraphs,
+                    blocks = extracted.blocks
                 )
             )
         }
@@ -232,7 +289,7 @@ object BookContentParser {
 
     /**
      * Parses MOBI, AZW, and AZW3 (KF8) binary files by decompressing PalmDOC LZ77 records
-     * and extracting chapters and paragraphs.
+     * and extracting chapters and rich-formatted paragraphs.
      */
     internal fun parseMobiAzwStream(
         inputStream: InputStream,
@@ -305,8 +362,8 @@ object BookContentParser {
 
             val slice = bytes.copyOfRange(start, trimmedEnd)
             val decompressed = when (compressionType) {
-                1 -> slice // Uncompressed
-                2 -> decompressPalmDocLz77(slice) // PalmDOC LZ77
+                1 -> slice
+                2 -> decompressPalmDocLz77(slice)
                 else -> slice
             }
             rawTextOut.write(decompressed)
@@ -317,10 +374,17 @@ object BookContentParser {
     }
 
     /**
-     * Decompresses a single PalmDOC LZ77 compressed record.
+     * Decompresses a single PalmDOC LZ77 compressed record using a fast pre-allocated byte array.
      */
     internal fun decompressPalmDocLz77(input: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(4096)
+        var temp = ByteArray(maxOf(4096, input.size * 2))
+        var outPos = 0
+        fun ensureCapacity(extra: Int) {
+            if (outPos + extra > temp.size) {
+                temp = temp.copyOf(maxOf(temp.size * 2, outPos + extra))
+            }
+        }
+
         var i = 0
         val len = input.size
         while (i < len) {
@@ -328,48 +392,43 @@ object BookContentParser {
             i++
             when {
                 b == 0x00 -> {
-                    out.write(0x00)
+                    ensureCapacity(1)
+                    temp[outPos++] = 0
                 }
                 b in 0x01..0x08 -> {
-                    // Copy next 1..8 bytes literally
                     val count = minOf(b, len - i)
-                    out.write(input, i, count)
+                    ensureCapacity(count)
+                    System.arraycopy(input, i, temp, outPos, count)
+                    outPos += count
                     i += count
                 }
                 b in 0x09..0x7F -> {
-                    // Literal ASCII byte
-                    out.write(b)
+                    ensureCapacity(1)
+                    temp[outPos++] = b.toByte()
                 }
                 b in 0x80..0xBF -> {
-                    // Length-distance pair (2 bytes)
                     if (i >= len) break
                     val next = input[i].toInt() and 0xFF
                     i++
                     val pair = ((b shl 8) or next) and 0x3FFF
                     val distance = pair ushr 3
                     val copyLen = (pair and 0x07) + 3
-                    val currentBytes = out.toByteArray()
-                    if (distance in 1..currentBytes.size) {
-                        var srcIdx = currentBytes.size - distance
-                        // Note: LZ77 allows overlapping copy so we copy byte-by-byte from growing buffer
-                        val temp = ByteArray(currentBytes.size + copyLen)
-                        System.arraycopy(currentBytes, 0, temp, 0, currentBytes.size)
-                        var destIdx = currentBytes.size
+                    if (distance in 1..outPos) {
+                        ensureCapacity(copyLen)
+                        val srcStart = outPos - distance
                         for (c in 0 until copyLen) {
-                            val copiedByte = temp[srcIdx + c]
-                            temp[destIdx++] = copiedByte
-                            out.write(copiedByte.toInt())
+                            temp[outPos++] = temp[srcStart + c]
                         }
                     }
                 }
                 b in 0xC0..0xFF -> {
-                    // Space + (b xor 0x80)
-                    out.write(' '.code)
-                    out.write(b xor 0x80)
+                    ensureCapacity(2)
+                    temp[outPos++] = ' '.code.toByte()
+                    temp[outPos++] = (b xor 0x80).toByte()
                 }
             }
         }
-        return out.toByteArray()
+        return temp.copyOf(outPos)
     }
 
     private fun trimMobiTrailingData(
@@ -379,7 +438,6 @@ object BookContentParser {
         extraDataFlags: Int
     ): Int {
         var currentEnd = end
-        // Bits 1..15 represent variable-length trailing entries with backward varint sizes
         var flags = extraDataFlags ushr 1
         while (flags != 0) {
             if ((flags and 1) != 0) {
@@ -390,7 +448,6 @@ object BookContentParser {
             }
             flags = flags ushr 1
         }
-        // Bit 0 represents multibyte character overlap bytes
         if ((extraDataFlags and 1) != 0 && currentEnd > start) {
             val overlap = (bytes[currentEnd - 1].toInt() and 0x03) + 1
             if (currentEnd - overlap >= start) {
@@ -430,10 +487,9 @@ object BookContentParser {
             .replace("\r\n", "\n")
             .replace('\r', '\n')
 
-        // Split into paragraphs (separated by blank lines, or fallback to single lines if no blank lines)
         val rawParagraphs = if (text.contains("\n\n")) {
-            text.split(Regex("""\n\s*\n+"""))
-                .map { it.replace(Regex("""\s+"""), " ").trim() }
+            text.split(TXT_PARAGRAPH_SPLIT_REGEX)
+                .map { it.replace(WHITESPACE_COLLAPSE_REGEX, " ").trim() }
                 .filter { it.isNotEmpty() }
         } else {
             text.lineSequence()
@@ -448,18 +504,12 @@ object BookContentParser {
             )
         }
 
-        // Detect chapter headings in plain text (e.g., "Chapter 1", "PART I", "Prologue")
-        val chapterHeadingRegex = Regex(
-            """^(?:CHAPTER|BOOK|PART|PROLOGUE|EPILOGUE|ACT|VOLUME)\b.*$""",
-            RegexOption.IGNORE_CASE
-        )
-
         val chapters = mutableListOf<BookChapter>()
         var currentTitle = fallbackTitle
         var currentParas = mutableListOf<String>()
 
         for (para in rawParagraphs) {
-            val isHeading = para.length <= 90 && chapterHeadingRegex.matches(para)
+            val isHeading = para.length <= 90 && TXT_CHAPTER_HEADING_REGEX.matches(para)
             if (isHeading && currentParas.size >= 3) {
                 chapters.add(
                     BookChapter(
@@ -472,7 +522,6 @@ object BookContentParser {
                 currentParas = mutableListOf(para)
             } else {
                 currentParas.add(para)
-                // If a plain text file has no chapter markers and exceeds 80 paragraphs, chunk cleanly
                 if (currentParas.size >= 80 && chapters.size < 200) {
                     chapters.add(
                         BookChapter(
@@ -504,15 +553,19 @@ object BookContentParser {
         fullHtml: String,
         fallbackTitle: String
     ): ParsedBookContent {
-        // Split by <mbp:pagebreak/> or <h1>/<h2> tags
-        val rawSegments = fullHtml.split(
-            Regex("""(?:<mbp:pagebreak\s*/?>|(?=<h[12]\b[^>]*>))""", RegexOption.IGNORE_CASE)
-        )
+        val cssClassStyles = mutableMapOf<String, Int>()
+        for (m in STYLE_BLOCK_REGEX.findAll(fullHtml)) {
+            parseCssStyles(m.groupValues[1], cssClassStyles)
+        }
 
+        val rawSegments = fullHtml.split(HTML_CHAPTER_SPLIT_REGEX)
         val chapters = mutableListOf<BookChapter>()
         for (segment in rawSegments) {
-            val extracted = extractHtmlHeadingAndParagraphs(segment)
-            if (extracted.paragraphs.isEmpty()) continue
+            val extracted = extractHtmlHeadingAndParagraphs(
+                html = segment,
+                cssClassStyles = cssClassStyles
+            )
+            if (extracted.blocks.isEmpty()) continue
             val idx = chapters.size
             val title = extracted.heading?.takeIf { it.isNotBlank() }
                 ?: if (idx == 0) fallbackTitle else "Chapter ${idx + 1}"
@@ -520,18 +573,20 @@ object BookContentParser {
                 BookChapter(
                     index = idx,
                     title = title,
-                    paragraphs = extracted.paragraphs
+                    paragraphs = extracted.paragraphs,
+                    blocks = extracted.blocks
                 )
             )
         }
 
         if (chapters.isEmpty()) {
-            val single = extractHtmlHeadingAndParagraphs(fullHtml)
+            val single = extractHtmlHeadingAndParagraphs(fullHtml, cssClassStyles = cssClassStyles)
             chapters.add(
                 BookChapter(
                     index = 0,
                     title = single.heading ?: fallbackTitle,
-                    paragraphs = single.paragraphs.ifEmpty { listOf("No readable text content found.") }
+                    paragraphs = single.paragraphs.ifEmpty { listOf("No readable text content found.") },
+                    blocks = single.blocks.ifEmpty { listOf(ChapterBlock(text = "No readable text content found.")) }
                 )
             )
         }
@@ -539,81 +594,497 @@ object BookContentParser {
         return ParsedBookContent(chapters = chapters)
     }
 
-    private data class HtmlChapterExtract(
+    internal data class HtmlChapterExtract(
         val heading: String?,
-        val paragraphs: List<String>
+        val paragraphs: List<String>,
+        val blocks: List<ChapterBlock> = emptyList()
     )
 
-    internal fun extractHtmlHeadingAndParagraphs(html: String): HtmlChapterExtract {
-        // Remove <head>, <style>, <script>, <svg> blocks
-        val withoutNoise = html
-            .replace(Regex("""<(head|style|script|svg)\b[^>]*>.*?</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+    private data class StyleFrame(
+        val tagName: String,
+        val flags: Int,
+        val startOffset: Int
+    )
 
-        val headingMatch = Regex(
-            """<h[1-3]\b[^>]*>(.*?)</h[1-3]>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        ).find(withoutNoise)
+    /**
+     * Single-pass linear HTML scanner that extracts:
+     * - Chapter heading (`<h1>`..`<h3>`)
+     * - Rich inline formatting spans (`bold`, `italic`, `underline`, `strikethrough`, `monospace`, `sup`, `sub`)
+     *   from semantic tags, inline `style="..."` attributes, and CSS classes (`cssClassStyles`)
+     * - Embedded images (`<img src="...">` and SVG `<image xlink:href="...">`)
+     */
+    internal fun extractHtmlHeadingAndParagraphs(
+        html: String,
+        chapterDir: String = "",
+        cssClassStyles: Map<String, Int> = emptyMap(),
+        imageAspectRatios: Map<String, Float> = emptyMap()
+    ): HtmlChapterExtract {
+        // Parse any local <style> blocks inside this chapter's HTML
+        val mergedCss = if (html.contains("<style", ignoreCase = true)) {
+            val localMap = cssClassStyles.toMutableMap()
+            for (m in STYLE_BLOCK_REGEX.findAll(html)) {
+                parseCssStyles(m.groupValues[1], localMap)
+            }
+            localMap
+        } else {
+            cssClassStyles
+        }
 
-        val heading = headingMatch?.groupValues?.get(1)
-            ?.let { stripInlineTagsAndDecode(it) }
-            ?.takeIf { it.length in 1..120 }
+        val blocks = mutableListOf<ChapterBlock>()
+        var chapterHeading: String? = null
 
-        // Replace block-level closing/opening tags and <br> with paragraph breaks
-        val blockSegmented = withoutNoise
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(
-                Regex("""</?(?:p|div|h[1-6]|li|blockquote|section|article|tr)\b[^>]*>""", RegexOption.IGNORE_CASE),
-                "\n\n"
-            )
+        val currentText = StringBuilder(256)
+        val currentSpans = mutableListOf<InlineStyleSpan>()
+        val styleStack = ArrayDeque<StyleFrame>()
+        var currentBlockIsSubheading = false
+        var inHeadingLevel = 0
+        val headingBuilder = StringBuilder()
 
-        val rawLines = blockSegmented.split(Regex("""\n\s*\n|\n"""))
-        val paragraphs = mutableListOf<String>()
-        for (raw in rawLines) {
-            val cleaned = stripInlineTagsAndDecode(raw)
-            if (cleaned.isNotEmpty()) {
-                paragraphs.add(cleaned)
+        var ignoredTagDepth = 0
+        var lastWasSpace = true
+
+        fun flushCurrentParagraph() {
+            // Close any still-open inline spans at end of paragraph
+            val rawLen = currentText.length
+            if (rawLen == 0) {
+                currentSpans.clear()
+                styleStack.clear()
+                currentBlockIsSubheading = false
+                lastWasSpace = true
+                return
+            }
+
+            // Trim trailing space
+            var trimmedEnd = rawLen
+            while (trimmedEnd > 0 && currentText[trimmedEnd - 1] == ' ') {
+                trimmedEnd--
+            }
+            var trimmedStart = 0
+            while (trimmedStart < trimmedEnd && currentText[trimmedStart] == ' ') {
+                trimmedStart++
+            }
+
+            if (trimmedEnd > trimmedStart) {
+                val finalString = currentText.substring(trimmedStart, trimmedEnd)
+                // Finalize any open style frames
+                for (frame in styleStack) {
+                    if (frame.flags != 0 && trimmedEnd > frame.startOffset) {
+                        currentSpans.add(InlineStyleSpan(frame.startOffset, trimmedEnd, frame.flags))
+                    }
+                }
+                val adjustedSpans = currentSpans.mapNotNull { sp ->
+                    val s = (sp.start - trimmedStart).coerceIn(0, finalString.length)
+                    val e = (sp.end - trimmedStart).coerceIn(0, finalString.length)
+                    if (e > s && sp.styleFlags != 0) InlineStyleSpan(s, e, sp.styleFlags) else null
+                }
+                blocks.add(
+                    ChapterBlock(
+                        text = finalString,
+                        spans = adjustedSpans,
+                        isSubheading = currentBlockIsSubheading
+                    )
+                )
+            }
+
+            currentText.setLength(0)
+            currentSpans.clear()
+            styleStack.clear()
+            currentBlockIsSubheading = false
+            lastWasSpace = true
+        }
+
+        var i = 0
+        val len = html.length
+        while (i < len) {
+            val ch = html[i]
+            if (ch == '<') {
+                // Comment <!-- ... -->
+                if (html.startsWith("<!--", i)) {
+                    val endComment = html.indexOf("-->", i + 4)
+                    i = if (endComment >= 0) endComment + 3 else len
+                    continue
+                }
+                // CDATA or DOCTYPE or XML declaration
+                if (i + 1 < len && (html[i + 1] == '!' || html[i + 1] == '?')) {
+                    val closeIdx = html.indexOf('>', i + 2)
+                    i = if (closeIdx >= 0) closeIdx + 1 else len
+                    continue
+                }
+
+                val tagClose = html.indexOf('>', i + 1)
+                if (tagClose < 0) break
+
+                val rawTagContent = html.substring(i + 1, tagClose).trim()
+                i = tagClose + 1
+                if (rawTagContent.isEmpty()) continue
+
+                val isClosing = rawTagContent[0] == '/'
+                val isSelfClosing = rawTagContent.endsWith('/')
+                val cleanTagContent = rawTagContent.trimStart('/').trimEnd('/').trim()
+                if (cleanTagContent.isEmpty()) continue
+
+                // Extract tag name
+                var nameEnd = 0
+                while (nameEnd < cleanTagContent.length && !cleanTagContent[nameEnd].isWhitespace()) {
+                    nameEnd++
+                }
+                val rawTagName = cleanTagContent.substring(0, nameEnd).lowercase()
+                val localTagName = rawTagName.substringAfterLast(':')
+                val attrString = if (nameEnd < cleanTagContent.length) cleanTagContent.substring(nameEnd) else ""
+
+                // Ignored metadata/style/script tags (note: NOT svg so we can extract <svg><image>)
+                if (localTagName == "head" || localTagName == "style" ||
+                    localTagName == "script" || localTagName == "title"
+                ) {
+                    if (isClosing) {
+                        ignoredTagDepth = (ignoredTagDepth - 1).coerceAtLeast(0)
+                    } else if (!isSelfClosing) {
+                        ignoredTagDepth++
+                    }
+                    continue
+                }
+
+                if (ignoredTagDepth > 0) continue
+
+                // Check for embedded image: <img> or SVG <image>
+                if (!isClosing && (localTagName == "img" || localTagName == "image")) {
+                    val rawSrc = extractAttributeValue(attrString, "src")
+                        ?: extractAttributeValue(attrString, "xlink:href")
+                        ?: extractAttributeValue(attrString, "href")
+                    if (!rawSrc.isNullOrBlank() && !rawSrc.startsWith("data:", ignoreCase = true)) {
+                        flushCurrentParagraph()
+                        val resolved = resolveImageEntryPath(rawSrc, chapterDir, imageAspectRatios.keys)
+                        val aspect = imageAspectRatios[resolved] ?: 0.75f
+                        blocks.add(
+                            ChapterBlock(
+                                text = "",
+                                imageEntryPath = resolved,
+                                imageAspectRatio = aspect
+                            )
+                        )
+                    }
+                    continue
+                }
+
+                // Line break
+                if (localTagName == "br") {
+                    flushCurrentParagraph()
+                    continue
+                }
+
+                // Block-level elements
+                val isBlock = localTagName == "p" || localTagName == "div" ||
+                    localTagName == "h1" || localTagName == "h2" || localTagName == "h3" ||
+                    localTagName == "h4" || localTagName == "h5" || localTagName == "h6" ||
+                    localTagName == "li" || localTagName == "blockquote" ||
+                    localTagName == "section" || localTagName == "article" ||
+                    localTagName == "tr" || localTagName == "hr" || localTagName == "pre"
+
+                if (isBlock) {
+                    if (isClosing) {
+                        if (inHeadingLevel in 1..3 && chapterHeading == null) {
+                            val hText = headingBuilder.toString().trim()
+                            if (hText.length in 1..120) {
+                                chapterHeading = hText
+                            }
+                        }
+                        inHeadingLevel = 0
+                        headingBuilder.setLength(0)
+                        flushCurrentParagraph()
+                    } else {
+                        flushCurrentParagraph()
+                        if (localTagName.length == 2 && localTagName[0] == 'h' && localTagName[1] in '1'..'6') {
+                            inHeadingLevel = localTagName[1] - '0'
+                            currentBlockIsSubheading = true
+                            styleStack.addLast(StyleFrame(localTagName, RichTextStyles.BOLD, 0))
+                        } else if (localTagName == "blockquote") {
+                            styleStack.addLast(StyleFrame(localTagName, RichTextStyles.ITALIC, 0))
+                        } else if (localTagName == "pre") {
+                            styleStack.addLast(StyleFrame(localTagName, RichTextStyles.MONOSPACE, 0))
+                        }
+                        val attrFlags = extractStyleFlagsFromAttributes(attrString, mergedCss)
+                        if (attrFlags != 0) {
+                            styleStack.addLast(StyleFrame(localTagName, attrFlags, 0))
+                        }
+                    }
+                    continue
+                }
+
+                // Inline elements
+                if (isClosing) {
+                    val idxInStack = styleStack.indexOfLast { it.tagName == localTagName }
+                    if (idxInStack >= 0) {
+                        val frame = styleStack.removeAt(idxInStack)
+                        if (frame.flags != 0 && currentText.length > frame.startOffset) {
+                            currentSpans.add(
+                                InlineStyleSpan(
+                                    start = frame.startOffset,
+                                    end = currentText.length,
+                                    styleFlags = frame.flags
+                                )
+                            )
+                        }
+                    }
+                } else if (!isSelfClosing) {
+                    var flags = when (localTagName) {
+                        "b", "strong", "th" -> RichTextStyles.BOLD
+                        "i", "em", "cite", "dfn", "var" -> RichTextStyles.ITALIC
+                        "u", "ins" -> RichTextStyles.UNDERLINE
+                        "s", "strike", "del" -> RichTextStyles.STRIKETHROUGH
+                        "code", "tt", "kbd", "samp" -> RichTextStyles.MONOSPACE
+                        "sup" -> RichTextStyles.SUPERSCRIPT
+                        "sub" -> RichTextStyles.SUBSCRIPT
+                        else -> 0
+                    }
+                    flags = flags or extractStyleFlagsFromAttributes(attrString, mergedCss)
+                    if (flags != 0 || localTagName == "span" || localTagName == "font" || localTagName == "a") {
+                        styleStack.addLast(StyleFrame(localTagName, flags, currentText.length))
+                    }
+                }
+            } else if (ignoredTagDepth > 0) {
+                i++
+            } else if (ch == '&') {
+                val semi = html.indexOf(';', i + 1)
+                if (semi in (i + 2)..(i + 12)) {
+                    val entity = html.substring(i + 1, semi)
+                    val decoded = decodeSingleEntity(entity)
+                    if (decoded != null) {
+                        appendCollapsedText(decoded, currentText, headingBuilder, inHeadingLevel) { lastWasSpace = it }
+                            .also { lastWasSpace = it }
+                        i = semi + 1
+                        continue
+                    }
+                }
+                if (lastWasSpace && ch.isWhitespace()) {
+                    i++
+                } else {
+                    currentText.append('&')
+                    if (inHeadingLevel in 1..3) headingBuilder.append('&')
+                    lastWasSpace = false
+                    i++
+                }
+            } else {
+                if (ch.isWhitespace() || ch == '\u00A0') {
+                    if (!lastWasSpace && currentText.isNotEmpty()) {
+                        currentText.append(' ')
+                        if (inHeadingLevel in 1..3) headingBuilder.append(' ')
+                        lastWasSpace = true
+                    }
+                } else {
+                    currentText.append(ch)
+                    if (inHeadingLevel in 1..3) headingBuilder.append(ch)
+                    lastWasSpace = false
+                }
+                i++
             }
         }
 
-        return HtmlChapterExtract(heading = heading, paragraphs = paragraphs)
+        flushCurrentParagraph()
+
+        val textParagraphs = blocks.mapNotNull { block ->
+            if (block.isImage) null else block.text.takeIf { it.isNotEmpty() }
+        }
+
+        return HtmlChapterExtract(
+            heading = chapterHeading,
+            paragraphs = textParagraphs,
+            blocks = blocks
+        )
+    }
+
+    private inline fun appendCollapsedText(
+        decoded: String,
+        currentText: StringBuilder,
+        headingBuilder: StringBuilder,
+        inHeadingLevel: Int,
+        updateSpace: (Boolean) -> Unit
+    ): Boolean {
+        var spaceState = currentText.isEmpty() || currentText.last() == ' '
+        for (c in decoded) {
+            if (c.isWhitespace() || c == '\u00A0') {
+                if (!spaceState && currentText.isNotEmpty()) {
+                    currentText.append(' ')
+                    if (inHeadingLevel in 1..3) headingBuilder.append(' ')
+                    spaceState = true
+                }
+            } else {
+                currentText.append(c)
+                if (inHeadingLevel in 1..3) headingBuilder.append(c)
+                spaceState = false
+            }
+        }
+        updateSpace(spaceState)
+        return spaceState
+    }
+
+    internal fun parseCssStyles(cssText: String, outClassStyles: MutableMap<String, Int>) {
+        val cleanCss = cssText.replace(CSS_COMMENT_REGEX, "")
+        for (ruleMatch in CSS_RULE_REGEX.findAll(cleanCss)) {
+            val selectors = ruleMatch.groupValues[1]
+            val body = ruleMatch.groupValues[2].lowercase()
+            val flags = parseStyleDeclarationFlags(body)
+            if (flags != 0) {
+                for (clsMatch in CSS_CLASS_SELECTOR_REGEX.findAll(selectors)) {
+                    val className = clsMatch.groupValues[1].lowercase()
+                    outClassStyles[className] = (outClassStyles[className] ?: 0) or flags
+                }
+            }
+        }
+    }
+
+    private fun extractStyleFlagsFromAttributes(
+        attrString: String,
+        cssClassStyles: Map<String, Int>
+    ): Int {
+        if (attrString.isEmpty()) return 0
+        var flags = 0
+        val classAttr = extractAttributeValue(attrString, "class")
+        if (!classAttr.isNullOrBlank()) {
+            for (cls in classAttr.split(' ')) {
+                val lower = cls.trim().lowercase()
+                if (lower.isEmpty()) continue
+                cssClassStyles[lower]?.let { flags = flags or it }
+                if (lower.contains("italic") || lower.contains("oblique")) {
+                    flags = flags or RichTextStyles.ITALIC
+                }
+                if (lower.contains("bold")) {
+                    flags = flags or RichTextStyles.BOLD
+                }
+                if (lower.contains("underline")) {
+                    flags = flags or RichTextStyles.UNDERLINE
+                }
+            }
+        }
+        val styleAttr = extractAttributeValue(attrString, "style")
+        if (!styleAttr.isNullOrBlank()) {
+            flags = flags or parseStyleDeclarationFlags(styleAttr.lowercase())
+        }
+        return flags
+    }
+
+    private fun parseStyleDeclarationFlags(lowerStyleBody: String): Int {
+        var flags = 0
+        if (lowerStyleBody.contains("font-style")) {
+            if (lowerStyleBody.contains("italic") || lowerStyleBody.contains("oblique")) {
+                flags = flags or RichTextStyles.ITALIC
+            }
+        }
+        if (lowerStyleBody.contains("font-weight")) {
+            if (lowerStyleBody.contains("bold") ||
+                lowerStyleBody.contains("600") ||
+                lowerStyleBody.contains("700") ||
+                lowerStyleBody.contains("800") ||
+                lowerStyleBody.contains("900")
+            ) {
+                flags = flags or RichTextStyles.BOLD
+            }
+        }
+        if (lowerStyleBody.contains("text-decoration")) {
+            if (lowerStyleBody.contains("underline")) {
+                flags = flags or RichTextStyles.UNDERLINE
+            }
+            if (lowerStyleBody.contains("line-through")) {
+                flags = flags or RichTextStyles.STRIKETHROUGH
+            }
+        }
+        if (lowerStyleBody.contains("monospace") || lowerStyleBody.contains("courier")) {
+            flags = flags or RichTextStyles.MONOSPACE
+        }
+        return flags
+    }
+
+    private fun extractAttributeValue(attrString: String, attrName: String): String? {
+        val search = "$attrName="
+        val idx = attrString.indexOf(search, ignoreCase = true)
+        if (idx < 0) return null
+        var pos = idx + search.length
+        while (pos < attrString.length && attrString[pos].isWhitespace()) pos++
+        if (pos >= attrString.length) return null
+        val quote = attrString[pos]
+        return if (quote == '"' || quote == '\'') {
+            val endQuote = attrString.indexOf(quote, pos + 1)
+            if (endQuote > pos) attrString.substring(pos + 1, endQuote).trim() else null
+        } else {
+            var end = pos
+            while (end < attrString.length && !attrString[end].isWhitespace()) end++
+            attrString.substring(pos, end).trim()
+        }
+    }
+
+    private fun resolveImageEntryPath(
+        rawSrc: String,
+        chapterDir: String,
+        knownImagePaths: Set<String>
+    ): String {
+        val clean = decodeUrlPath(rawSrc.substringBefore('#').substringBefore('?'))
+            .replace('\\', '/')
+            .trimStart('/')
+        val combined = normalizeZipPath(if (chapterDir.isEmpty()) clean else "$chapterDir/$clean")
+        if (knownImagePaths.contains(combined)) return combined
+        if (knownImagePaths.contains(clean)) return clean
+        return knownImagePaths.firstOrNull {
+            it.equals(combined, ignoreCase = true) ||
+                it.equals(clean, ignoreCase = true) ||
+                it.endsWith("/$clean", ignoreCase = true)
+        } ?: combined
     }
 
     internal fun stripInlineTagsAndDecode(rawHtmlFragment: String): String {
         val noTags = rawHtmlFragment.replace(Regex("""<[^>]+>"""), "")
         val decoded = decodeHtmlEntities(noTags)
-        return decoded.replace(Regex("""\s+"""), " ").trim()
+        return decoded.replace(WHITESPACE_COLLAPSE_REGEX, " ").trim()
     }
 
     internal fun decodeHtmlEntities(input: String): String {
         if (!input.contains('&')) return input
-        var s = input
-            .replace("&nbsp;", " ")
-            .replace("&#160;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&#39;", "'")
-            .replace("&rsquo;", "’")
-            .replace("&lsquo;", "‘")
-            .replace("&rdquo;", "”")
-            .replace("&ldquo;", "“")
-            .replace("&mdash;", "—")
-            .replace("&ndash;", "–")
-            .replace("&hellip;", "…")
+        val sb = StringBuilder(input.length)
+        var i = 0
+        while (i < input.length) {
+            if (input[i] == '&') {
+                val semi = input.indexOf(';', i + 1)
+                if (semi in (i + 2)..(i + 12)) {
+                    val decoded = decodeSingleEntity(input.substring(i + 1, semi))
+                    if (decoded != null) {
+                        sb.append(decoded)
+                        i = semi + 1
+                        continue
+                    }
+                }
+            }
+            sb.append(input[i])
+            i++
+        }
+        return sb.toString()
+    }
 
-        // Numeric decimal entities &#8212;
-        s = Regex("""&#(\d+);""").replace(s) { m ->
-            val code = m.groupValues[1].toIntOrNull()
-            if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else m.value
+    private fun decodeSingleEntity(entity: String): String? {
+        if (entity.startsWith("#x") || entity.startsWith("#X")) {
+            val code = entity.substring(2).toIntOrNull(16)
+            return if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else null
         }
-        // Numeric hex entities &#x2014;
-        s = Regex("""&#x([0-9a-fA-F]+);""").replace(s) { m ->
-            val code = m.groupValues[1].toIntOrNull(16)
-            if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else m.value
+        if (entity.startsWith("#")) {
+            val code = entity.substring(1).toIntOrNull()
+            return if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else null
         }
-        return s
+        return when (entity.lowercase()) {
+            "nbsp" -> " "
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos", "#39" -> "'"
+            "rsquo" -> "’"
+            "lsquo" -> "‘"
+            "rdquo" -> "”"
+            "ldquo" -> "“"
+            "mdash" -> "—"
+            "ndash" -> "–"
+            "hellip" -> "…"
+            "copy" -> "©"
+            "reg" -> "®"
+            "trade" -> "™"
+            else -> null
+        }
     }
 
     private fun parseNcxTocMap(
@@ -637,13 +1108,13 @@ object BookContentParser {
             for (c in 0 until children.length) {
                 val child = children.item(c) as? Element ?: continue
                 if (matchesLocalTag(child.tagName, "navlabel")) {
-                    labelText = child.textContent?.replace(Regex("""\s+"""), " ")?.trim()
+                    labelText = child.textContent?.replace(WHITESPACE_COLLAPSE_REGEX, " ")?.trim()
                 } else if (matchesLocalTag(child.tagName, "content")) {
                     contentSrc = child.getAttribute("src")
                 }
             }
             if (!labelText.isNullOrBlank() && !contentSrc.isNullOrBlank()) {
-                val decoded = runCatching { URLDecoder.decode(contentSrc, "UTF-8") }.getOrDefault(contentSrc)
+                val decoded = decodeUrlPath(contentSrc)
                 val fullKey = normalizeZipPath(if (ncxDir.isEmpty()) decoded else "$ncxDir/$decoded")
                 outMap.putIfAbsent(fullKey, labelText)
                 outMap.putIfAbsent(fullKey.substringBefore('#'), labelText)
@@ -660,15 +1131,11 @@ object BookContentParser {
         val navFull = normalizeZipPath(if (opfDir.isEmpty()) navHref else "$opfDir/$navHref")
         val navDir = navFull.substringBeforeLast('/', "")
         val html = String(navBytes, Charsets.UTF_8)
-        val linkRegex = Regex(
-            """<a\b[^>]+href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        )
-        for (m in linkRegex.findAll(html)) {
+        for (m in NAV_LINK_REGEX.findAll(html)) {
             val rawHref = m.groupValues[1].trim()
             val label = stripInlineTagsAndDecode(m.groupValues[2])
             if (rawHref.isNotEmpty() && label.isNotEmpty()) {
-                val decoded = runCatching { URLDecoder.decode(rawHref, "UTF-8") }.getOrDefault(rawHref)
+                val decoded = decodeUrlPath(rawHref)
                 val fullKey = normalizeZipPath(if (navDir.isEmpty()) decoded else "$navDir/$decoded")
                 outMap.putIfAbsent(fullKey, label)
                 outMap.putIfAbsent(fullKey.substringBefore('#'), label)
@@ -681,8 +1148,7 @@ object BookContentParser {
         opfDir: String,
         entries: Map<String, ByteArray>
     ): ByteArray? {
-        val cleanHref = runCatching { URLDecoder.decode(rawHref, "UTF-8") }
-            .getOrDefault(rawHref)
+        val cleanHref = decodeUrlPath(rawHref)
             .substringBefore('#')
             .replace('\\', '/')
             .trimStart('/')
@@ -695,6 +1161,14 @@ object BookContentParser {
                     k.equals(cleanHref, ignoreCase = true) ||
                     k.endsWith("/$cleanHref", ignoreCase = true)
             }?.value
+    }
+
+    private fun decodeUrlPath(raw: String): String {
+        return if (raw.contains('%')) {
+            runCatching { URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        } else {
+            raw
+        }
     }
 
     private fun normalizeZipPath(path: String): String {
@@ -739,4 +1213,3 @@ object BookContentParser {
         return out.toByteArray()
     }
 }
-

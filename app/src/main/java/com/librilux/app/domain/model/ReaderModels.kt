@@ -55,14 +55,51 @@ data class ReaderSettings(
 )
 
 /**
+ * Bitflag constants for inline rich text formatting (`<b>`, `<i>`, `<u>`, `<s>`, `<code>`, etc.).
+ */
+object RichTextStyles {
+    const val BOLD = 1
+    const val ITALIC = 2
+    const val UNDERLINE = 4
+    const val STRIKETHROUGH = 8
+    const val MONOSPACE = 16
+    const val SUPERSCRIPT = 32
+    const val SUBSCRIPT = 64
+}
+
+/**
+ * A range `[start, end)` within a paragraph's plain text with [styleFlags] from [RichTextStyles].
+ */
+data class InlineStyleSpan(
+    val start: Int,
+    val end: Int,
+    val styleFlags: Int
+)
+
+/**
+ * A single structured block inside a [BookChapter]: either a rich-formatted text paragraph
+ * (with [spans]) or an embedded image (`<img>` / `<svg><image>`) keyed by [imageEntryPath].
+ */
+data class ChapterBlock(
+    val text: String = "",
+    val spans: List<InlineStyleSpan> = emptyList(),
+    val imageEntryPath: String? = null,
+    val imageAspectRatio: Float = 0.75f,
+    val isSubheading: Boolean = false
+) {
+    val isImage: Boolean get() = !imageEntryPath.isNullOrBlank()
+}
+
+/**
  * A single chapter or section in a reflowable book.
  */
 data class BookChapter(
     val index: Int,
     val title: String,
-    val paragraphs: List<String>
+    val paragraphs: List<String>,
+    val blocks: List<ChapterBlock> = paragraphs.map { ChapterBlock(text = it) }
 ) {
-    val totalChars: Int = paragraphs.sumOf { it.length }
+    val totalChars: Int = blocks.sumOf { it.text.length }
 }
 
 /**
@@ -84,4 +121,3 @@ data class InBookSearchResult(
     val snippet: String,
     val matchQuery: String
 )
-

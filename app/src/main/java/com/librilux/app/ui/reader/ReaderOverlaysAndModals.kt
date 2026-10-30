@@ -3,6 +3,8 @@ package com.librilux.app.ui.reader
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +38,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +65,8 @@ import com.librilux.app.ui.theme.DotMatrixDivider
 import com.librilux.app.ui.theme.IndustrialButton
 import com.librilux.app.ui.theme.LibriluxTheme
 import com.librilux.app.ui.theme.TechnicalBadge
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -417,11 +427,11 @@ fun ReaderNavigationModal(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = colors.accentOrange
                                                 )
-                                                Text(
+                                                IndustrialButton(
                                                     text = "Delete",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.accentRed,
-                                                    modifier = Modifier.clickable { onDeleteBookmark(bm.id) }
+                                                    onClick = { onDeleteBookmark(bm.id) },
+                                                    isDestructive = true,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                                                 )
                                             }
                                             Text(
@@ -446,7 +456,7 @@ fun ReaderNavigationModal(
 
                         2 -> {
                             if (highlights.isEmpty()) {
-                                EmptyTabMessage("No highlights yet. Long-press any paragraph while reading to highlight text.")
+                                EmptyTabMessage("No highlights yet. Long-press and drag across words while reading to highlight text.")
                             } else {
                                 LazyColumn(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -462,7 +472,7 @@ fun ReaderNavigationModal(
                                                     onDismiss()
                                                 }
                                                 .padding(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -484,11 +494,11 @@ fun ReaderNavigationModal(
                                                         color = colors.inkMuted
                                                     )
                                                 }
-                                                Text(
+                                                IndustrialButton(
                                                     text = "Delete",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.accentRed,
-                                                    modifier = Modifier.clickable { onDeleteHighlight(hl.id) }
+                                                    onClick = { onDeleteHighlight(hl.id) },
+                                                    isDestructive = true,
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                                                 )
                                             }
                                             Text(
@@ -518,7 +528,7 @@ fun ReaderNavigationModal(
 }
 
 /**
- * In-Book Full-Text Search Modal.
+ * In-Book Full-Text Search Modal with inline query highlighting in search result snippets.
  */
 @Composable
 fun ReaderSearchModal(
@@ -618,6 +628,12 @@ fun ReaderSearchModal(
                         results,
                         key = { "${it.chapterIndex}_${it.paragraphIndex}_${it.snippet.hashCode()}" }
                     ) { match ->
+                        val highlightedSnippet = rememberHighlightedSearchSnippet(
+                            snippet = match.snippet,
+                            query = match.matchQuery,
+                            highlightBg = colors.accentOrange.copy(alpha = 0.42f),
+                            highlightFg = colors.inkPrimary
+                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -636,7 +652,7 @@ fun ReaderSearchModal(
                                 color = colors.accentOrange
                             )
                             Text(
-                                text = match.snippet,
+                                text = highlightedSnippet,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.inkPrimary
                             )
@@ -648,21 +664,83 @@ fun ReaderSearchModal(
     }
 }
 
+@Composable
+private fun rememberHighlightedSearchSnippet(
+    snippet: String,
+    query: String,
+    highlightBg: Color,
+    highlightFg: Color
+): AnnotatedString {
+    return remember(snippet, query, highlightBg, highlightFg) {
+        if (query.length < 2) {
+            AnnotatedString(snippet)
+        } else {
+            buildAnnotatedString {
+                append(snippet)
+                var start = 0
+                while (start < snippet.length) {
+                    val idx = snippet.indexOf(query, startIndex = start, ignoreCase = true)
+                    if (idx < 0) break
+                    val end = (idx + query.length).coerceAtMost(snippet.length)
+                    addStyle(
+                        style = SpanStyle(
+                            background = highlightBg,
+                            color = highlightFg,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        start = idx,
+                        end = end
+                    )
+                    start = end
+                }
+            }
+        }
+    }
+}
+
 /**
- * Dialog triggered when long-pressing a paragraph to highlight text and optionally add a note.
+ * Data holder for launching [CreateHighlightDialog] with an initial character selection range.
+ */
+data class PendingHighlightSelection(
+    val chapterIndex: Int,
+    val paragraphIndex: Int,
+    val fullParagraphText: String,
+    val selectionStart: Int,
+    val selectionEnd: Int
+)
+
+/**
+ * Dialog for creating a highlight on a specific selected string.
+ * Supports interactive tap/drag word-range selection right inside the passage box so the user
+ * can select any exact phrase without manually deleting surrounding text.
  */
 @Composable
 fun CreateHighlightDialog(
-    chapterIndex: Int,
-    paragraphIndex: Int,
-    initialText: String,
+    selection: PendingHighlightSelection,
     onDismiss: () -> Unit,
     onConfirmHighlight: (selectedText: String, colorHex: String, note: String?) -> Unit
 ) {
     val colors = LibriluxTheme.colors
-    var selectedText by remember(initialText) { mutableStateOf(initialText) }
+    val fullText = selection.fullParagraphText
+
+    var selStart by remember(selection) {
+        mutableIntStateOf(selection.selectionStart.coerceIn(0, fullText.length))
+    }
+    var selEnd by remember(selection) {
+        mutableIntStateOf(selection.selectionEnd.coerceIn(selStart, fullText.length))
+    }
+    var anchorChar by remember(selection) { mutableIntStateOf(selStart) }
     var note by remember { mutableStateOf("") }
     var selectedColorHex by remember { mutableStateOf("#FF4F00") }
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    val selectedSubstring = remember(fullText, selStart, selEnd) {
+        if (selEnd > selStart && selStart >= 0 && selEnd <= fullText.length) {
+            fullText.substring(selStart, selEnd).trim()
+        } else {
+            ""
+        }
+    }
 
     val colorChoices = listOf(
         "#FF4F00" to "Orange",
@@ -671,10 +749,33 @@ fun CreateHighlightDialog(
         "#D71921" to "Red"
     )
 
-    Dialog(onDismissRequest = onDismiss) {
+    val activeHighlightColor = remember(selectedColorHex) {
+        parseHexColor(selectedColorHex).copy(alpha = 0.42f)
+    }
+
+    val annotatedPassage = remember(fullText, selStart, selEnd, activeHighlightColor) {
+        buildAnnotatedString {
+            append(fullText)
+            if (selEnd > selStart) {
+                addStyle(
+                    style = SpanStyle(
+                        background = activeHighlightColor,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    start = selStart.coerceIn(0, fullText.length),
+                    end = selEnd.coerceIn(0, fullText.length)
+                )
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxWidth(0.94f)
                 .border(1.dp, colors.inkPrimary, RoundedCornerShape(2.dp)),
             color = colors.surface,
             shape = RoundedCornerShape(2.dp)
@@ -682,20 +783,114 @@ fun CreateHighlightDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Highlight Text",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.inkPrimary
+                    )
+                    IndustrialButton(
+                        text = "Select All",
+                        onClick = {
+                            selStart = 0
+                            selEnd = fullText.length
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+
                 Text(
-                    text = "Highlight Text",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.inkPrimary
+                    text = "Tap or drag across words below to adjust your selection:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted
                 )
 
-                IndustrialTextField(
-                    label = "Passage (Edit to trim selection)",
-                    value = selectedText,
-                    onValueChange = { selectedText = it }
-                )
+                // Interactive tap & drag word selector box
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .background(colors.background, RoundedCornerShape(2.dp))
+                        .border(1.dp, colors.accentOrange, RoundedCornerShape(2.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = annotatedPassage,
+                        style = MaterialTheme.typography.bodyLarge.copy(color = colors.inkPrimary),
+                        onTextLayout = { textLayoutResult = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(fullText) {
+                                detectTapGestures { pos ->
+                                    val layout = textLayoutResult ?: return@detectTapGestures
+                                    val rawIdx = layout.getOffsetForPosition(pos).coerceIn(0, fullText.length)
+                                    val (wStart, wEnd) = findWordBoundsAt(fullText, rawIdx)
+                                    // Expand or set selection to tapped word
+                                    if (selEnd > selStart && rawIdx < selStart) {
+                                        selStart = wStart
+                                    } else if (selEnd > selStart && rawIdx > selEnd) {
+                                        selEnd = wEnd
+                                    } else {
+                                        selStart = wStart
+                                        selEnd = wEnd
+                                        anchorChar = wStart
+                                    }
+                                }
+                            }
+                            .pointerInput(fullText) {
+                                detectDragGestures(
+                                    onDragStart = { pos ->
+                                        val layout = textLayoutResult ?: return@detectDragGestures
+                                        val rawIdx = layout.getOffsetForPosition(pos).coerceIn(0, fullText.length)
+                                        val (wStart, wEnd) = findWordBoundsAt(fullText, rawIdx)
+                                        anchorChar = wStart
+                                        selStart = wStart
+                                        selEnd = wEnd
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        val layout = textLayoutResult ?: return@detectDragGestures
+                                        val rawIdx = layout.getOffsetForPosition(change.position).coerceIn(0, fullText.length)
+                                        val (wStart, wEnd) = findWordBoundsAt(fullText, rawIdx)
+                                        selStart = min(anchorChar, wStart)
+                                        selEnd = max(anchorChar + 1, wEnd).coerceAtMost(fullText.length)
+                                    }
+                                )
+                            }
+                    )
+                }
+
+                // Selected String Preview
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                        .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Selected String",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accentOrange
+                    )
+                    Text(
+                        text = if (selectedSubstring.isNotEmpty()) "“$selectedSubstring”" else "Tap a word above to select",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkPrimary,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 Text(
                     text = "Color",
@@ -751,9 +946,12 @@ fun CreateHighlightDialog(
                     IndustrialButton(text = "Cancel", onClick = onDismiss)
                     IndustrialButton(
                         text = "Save Highlight",
+                        enabled = selectedSubstring.isNotEmpty(),
                         onClick = {
-                            onConfirmHighlight(selectedText, selectedColorHex, note)
-                            onDismiss()
+                            if (selectedSubstring.isNotEmpty()) {
+                                onConfirmHighlight(selectedSubstring, selectedColorHex, note)
+                                onDismiss()
+                            }
                         },
                         isPrimary = true
                     )
@@ -761,6 +959,168 @@ fun CreateHighlightDialog(
             }
         }
     }
+}
+
+/**
+ * Dialog opened when the user taps an existing highlight directly in the reader.
+ * Allows changing color, editing the note, or deleting the highlight with a single tap.
+ */
+@Composable
+fun ManageHighlightDialog(
+    highlight: HighlightEntity,
+    onDismiss: () -> Unit,
+    onUpdateHighlight: (colorHex: String, note: String?) -> Unit,
+    onDeleteHighlight: () -> Unit
+) {
+    val colors = LibriluxTheme.colors
+    var selectedColorHex by remember(highlight.id) { mutableStateOf(highlight.colorHex) }
+    var note by remember(highlight.id) { mutableStateOf(highlight.note ?: "") }
+
+    val colorChoices = listOf(
+        "#FF4F00" to "Orange",
+        "#FFB300" to "Amber",
+        "#00C853" to "Green",
+        "#D71921" to "Red"
+    )
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, colors.inkPrimary, RoundedCornerShape(2.dp)),
+            color = colors.surface,
+            shape = RoundedCornerShape(2.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Highlight",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.inkPrimary
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                        .border(1.dp, parseHexColor(selectedColorHex), RoundedCornerShape(2.dp))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = "“${highlight.selectedText}”",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkPrimary,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = "Color",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    colorChoices.forEach { (hex, label) ->
+                        val isSelected = selectedColorHex == hex
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) parseHexColor(hex) else colors.gridLine,
+                                    shape = RoundedCornerShape(2.dp)
+                                )
+                                .clickable { selectedColorHex = hex }
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .background(parseHexColor(hex))
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                IndustrialTextField(
+                    label = "Note",
+                    value = note,
+                    onValueChange = { note = it },
+                    placeholder = "Add a note..."
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IndustrialButton(
+                        text = "Delete Highlight",
+                        onClick = {
+                            onDeleteHighlight()
+                            onDismiss()
+                        },
+                        isDestructive = true
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IndustrialButton(text = "Cancel", onClick = onDismiss)
+                        IndustrialButton(
+                            text = "Save",
+                            onClick = {
+                                onUpdateHighlight(selectedColorHex, note)
+                                onDismiss()
+                            },
+                            isPrimary = true
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Finds the start and end indices of the word surrounding [charOffset] in [text].
+ */
+internal fun findWordBoundsAt(text: String, charOffset: Int): Pair<Int, Int> {
+    if (text.isEmpty()) return 0 to 0
+    val clamped = charOffset.coerceIn(0, text.length - 1)
+    var start = clamped
+    while (start > 0 && !text[start - 1].isWhitespace()) {
+        start--
+    }
+    var end = clamped
+    while (end < text.length && !text[end].isWhitespace()) {
+        end++
+    }
+    // Trim leading/trailing punctuation from the word selection if non-empty
+    var cleanStart = start
+    while (cleanStart < end && text[cleanStart] in "“”\"'([") {
+        cleanStart++
+    }
+    var cleanEnd = end
+    while (cleanEnd > cleanStart && text[cleanEnd - 1] in ".,;:!?\"'”)]") {
+        cleanEnd--
+    }
+    return if (cleanEnd > cleanStart) cleanStart to cleanEnd else start to max(start + 1, end)
 }
 
 /**
@@ -936,4 +1296,3 @@ internal fun parseHexColor(hex: String): Color {
         Color(android.graphics.Color.parseColor(hex))
     }.getOrDefault(Color(0xFFFF4F00))
 }
-

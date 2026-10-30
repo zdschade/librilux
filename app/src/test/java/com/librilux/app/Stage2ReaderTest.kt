@@ -6,6 +6,7 @@ import com.librilux.app.domain.model.BookChapter
 import com.librilux.app.domain.model.BookFormat
 import com.librilux.app.domain.model.BookItem
 import com.librilux.app.domain.model.ReaderSettings
+import com.librilux.app.domain.model.RichTextStyles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -18,7 +19,7 @@ import java.util.zip.ZipOutputStream
 class Stage2ReaderTest {
 
     @Test
-    fun `BookContentParser parses EPUB spine and NCX TOC into chapters and paragraphs`() {
+    fun `BookContentParser parses EPUB spine, NCX TOC, rich formatting, CSS classes, and embedded images`() {
         val containerXml = """
             <?xml version="1.0" encoding="UTF-8"?>
             <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -33,6 +34,8 @@ class Stage2ReaderTest {
             <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
               <manifest>
                 <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                <item id="css" href="styles.css" media-type="text/css"/>
+                <item id="img1" href="images/map.png" media-type="image/png"/>
                 <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
                 <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
               </manifest>
@@ -59,10 +62,16 @@ class Stage2ReaderTest {
             </ncx>
         """.trimIndent()
 
+        val cssText = """
+            .calibre5 { font-style: italic; }
+            .calibre6 { font-weight: bold; }
+        """.trimIndent()
+
         val ch1Html = """
             <html><body>
               <h1>1. The Awakening</h1>
-              <p>First paragraph of chapter one &mdash; with a dash.</p>
+              <p>First paragraph of chapter one &mdash; with <b>bold text</b> and <span class="calibre5">italic text</span>.</p>
+              <img src="images/map.png" alt="Map"/>
               <p>Second paragraph of chapter one.</p>
             </body></html>
         """.trimIndent()
@@ -74,6 +83,14 @@ class Stage2ReaderTest {
             </body></html>
         """.trimIndent()
 
+        // Minimal 24-byte PNG header (width = 400, height = 200 -> aspect = 2.0)
+        val fakePngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x01, 0x90.toByte(), // width = 400
+            0x00, 0x00, 0x00, 0xC8.toByte()  // height = 200
+        )
+
         val epubBytes = ByteArrayOutputStream().apply {
             ZipOutputStream(this).use { zos ->
                 fun put(name: String, text: String) {
@@ -84,8 +101,12 @@ class Stage2ReaderTest {
                 put("META-INF/container.xml", containerXml)
                 put("OEBPS/content.opf", opfXml)
                 put("OEBPS/toc.ncx", ncxXml)
+                put("OEBPS/styles.css", cssText)
                 put("OEBPS/ch1.xhtml", ch1Html)
                 put("OEBPS/ch2.xhtml", ch2Html)
+                zos.putNextEntry(ZipEntry("OEBPS/images/map.png"))
+                zos.write(fakePngBytes)
+                zos.closeEntry()
             }
         }.toByteArray()
 
@@ -95,14 +116,21 @@ class Stage2ReaderTest {
         )
 
         assertEquals(2, parsed.chapters.size)
-        assertEquals("1. The Awakening", parsed.chapters[0].title)
-        assertTrue(parsed.chapters[0].paragraphs.any { it.contains("First paragraph of chapter one — with a dash.") })
-        assertEquals("2. The Journey", parsed.chapters[1].title)
+        val ch1 = parsed.chapters[0]
+        assertEquals("1. The Awakening", ch1.title)
+
+        val richBlock = ch1.blocks.first { it.text.contains("First paragraph of chapter one") }
+        assertTrue(richBlock.spans.any { (it.styleFlags and RichTextStyles.BOLD) != 0 })
+        assertTrue(richBlock.spans.any { (it.styleFlags and RichTextStyles.ITALIC) != 0 })
+
+        val imageBlock = ch1.blocks.firstOrNull { it.isImage }
+        assertNotNull(imageBlock)
+        assertEquals("OEBPS/images/map.png", imageBlock?.imageEntryPath)
+        assertEquals(2.0f, imageBlock?.imageAspectRatio ?: 0f, 0.05f)
     }
 
     @Test
     fun `BookContentParser decompresses PalmDOC LZ77 bytes accurately`() {
-        // Construct a compressed stream containing literal ASCII + space-prefixed char (0xC0 xor 'a')
         val rawCompressed = byteArrayOf(
             'H'.code.toByte(),
             'i'.code.toByte(),
@@ -117,13 +145,15 @@ class Stage2ReaderTest {
     }
 
     @Test
-    fun `ReaderPaginator paginates chapters, searches text, and finds next book in series`() {
+    fun `ReaderPaginator dynamically slices long paragraphs to fill screen height and finds next book in series`() {
         val chapters = listOf(
             BookChapter(
                 index = 0,
                 title = "Chapter 1",
-                paragraphs = List(25) { idx ->
-                    "Paragraph number $idx with some sample text to fill lines on the reader screen."
+                paragraphs = List(12) { idx ->
+                    "Paragraph number $idx. " +
+                        "This is a longer passage of text designed to wrap across multiple lines so the dynamic paginator " +
+                        "packs and slices paragraphs cleanly to fill the full height of each page without leaving large blank gaps."
                 }
             ),
             BookChapter(
@@ -180,4 +210,3 @@ class Stage2ReaderTest {
         isFinished = false
     )
 }
-

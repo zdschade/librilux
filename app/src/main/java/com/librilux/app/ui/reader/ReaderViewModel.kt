@@ -23,6 +23,7 @@ import com.librilux.app.domain.model.ReaderTextAlign
 import com.librilux.app.domain.model.ReaderThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,8 +79,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     private var viewportWidthDp: Int = 380
     private var viewportHeightDp: Int = 680
+    private var viewportDensity: Float = 2.75f
+    private var viewportFontScale: Float = 1.0f
+
     private var bookmarkObserverJob: Job? = null
     private var highlightObserverJob: Job? = null
+    private var progressPersistJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -93,7 +98,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                             chapters = currentChapters,
                             settings = newSettings,
                             viewportWidthDp = viewportWidthDp,
-                            viewportHeightDp = viewportHeightDp
+                            viewportHeightDp = viewportHeightDp,
+                            density = viewportDensity,
+                            fontScale = viewportFontScale
                         )
                     }
                     val targetPage = ReaderPaginator.findPageIndexForPosition(repaginated, curChap, curPara)
@@ -114,6 +121,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun openBook(book: BookItem, allLibraryBooks: List<BookItem>) {
         bookmarkObserverJob?.cancel()
         highlightObserverJob?.cancel()
+        progressPersistJob?.cancel()
 
         val nextInSeries = ReaderPaginator.findNextBookInSeries(book, allLibraryBooks)
 
@@ -187,7 +195,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     chapters = parsed.chapters,
                     settings = currentSettings,
                     viewportWidthDp = viewportWidthDp,
-                    viewportHeightDp = viewportHeightDp
+                    viewportHeightDp = viewportHeightDp,
+                    density = viewportDensity,
+                    fontScale = viewportFontScale
                 )
             }
 
@@ -215,15 +225,23 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun onViewportMeasured(widthDp: Int, heightDp: Int) {
+    fun onViewportMeasured(
+        widthDp: Int,
+        heightDp: Int,
+        density: Float = 2.75f,
+        fontScale: Float = 1.0f
+    ) {
         if (widthDp <= 100 || heightDp <= 150) return
-        if (kotlin.math.abs(widthDp - viewportWidthDp) < 12 &&
-            kotlin.math.abs(heightDp - viewportHeightDp) < 12
-        ) {
-            return
-        }
+        val sameSize = kotlin.math.abs(widthDp - viewportWidthDp) < 6 &&
+            kotlin.math.abs(heightDp - viewportHeightDp) < 6 &&
+            kotlin.math.abs(density - viewportDensity) < 0.05f &&
+            kotlin.math.abs(fontScale - viewportFontScale) < 0.02f
+        if (sameSize) return
+
         viewportWidthDp = widthDp
         viewportHeightDp = heightDp
+        viewportDensity = density
+        viewportFontScale = fontScale
 
         val chapters = _uiState.value.chapters
         if (chapters.isEmpty()) return
@@ -237,7 +255,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     chapters = chapters,
                     settings = settings,
                     viewportWidthDp = viewportWidthDp,
-                    viewportHeightDp = viewportHeightDp
+                    viewportHeightDp = viewportHeightDp,
+                    density = viewportDensity,
+                    fontScale = viewportFontScale
                 )
             }
             val targetPage = ReaderPaginator.findPageIndexForPosition(repaginated, curChap, curPara)
@@ -251,7 +271,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Called when the user turns to [pageIndex] in Paged mode.
+     * Called when the user settles on [pageIndex] in Paged mode.
      */
     fun onPageChanged(pageIndex: Int) {
         val state = _uiState.value
@@ -277,7 +297,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        persistReadingProgress(
+        persistReadingProgressDebounced(
             chapterIndex = page.chapterIndex,
             offset = page.startParagraphIndex,
             progressPercent = pct
@@ -307,7 +327,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        persistReadingProgress(
+        persistReadingProgressDebounced(
             chapterIndex = chapterIndex,
             offset = paragraphIndex,
             progressPercent = clampedPct
@@ -338,7 +358,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
 
-        persistReadingProgress(
+        persistReadingProgressDebounced(
             chapterIndex = 0,
             offset = clampedPage,
             progressPercent = pct
@@ -449,6 +469,21 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateHighlight(
+        highlight: HighlightEntity,
+        colorHex: String,
+        note: String?
+    ) {
+        viewModelScope.launch {
+            readerDataDao.insertHighlight(
+                highlight.copy(
+                    colorHex = colorHex,
+                    note = note?.trim()?.takeIf { it.isNotEmpty() }
+                )
+            )
+        }
+    }
+
     fun deleteHighlight(highlightId: Long) {
         viewModelScope.launch {
             readerDataDao.deleteHighlightById(highlightId)
@@ -523,7 +558,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         preferences.updateReaderSettings { it.copy(pdfInvertInDarkMode = invert) }
     }
 
-    private fun persistReadingProgress(
+    private fun persistReadingProgressDebounced(
         chapterIndex: Int,
         offset: Int,
         progressPercent: Float
@@ -531,7 +566,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val book = _uiState.value.book ?: return
         val clampedPct = progressPercent.coerceIn(0f, 100f)
         val isFinished = clampedPct >= 99.5f
-        viewModelScope.launch {
+
+        progressPersistJob?.cancel()
+        progressPersistJob = viewModelScope.launch {
+            delay(450L)
             bookDao.updateReadingProgress(
                 bookId = book.id,
                 progressPercent = clampedPct,
@@ -543,4 +581,3 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 }
-

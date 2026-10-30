@@ -36,73 +36,86 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            val libraryState by libraryViewModel.uiState.collectAsState()
-            val readerState by readerViewModel.uiState.collectAsState()
             var destination by remember { mutableStateOf<AppDestination>(AppDestination.Library) }
 
-            val allKnownBooks: List<BookItem> = remember(
-                libraryState.displayedBooks,
-                libraryState.activeSeriesBooks,
-                libraryState.seriesGroups,
-                libraryState.standaloneBooksInGroupedMode
-            ) {
-                (libraryState.displayedBooks +
-                    libraryState.activeSeriesBooks +
-                    libraryState.seriesGroups.flatMap { it.books } +
-                    libraryState.standaloneBooksInGroupedMode)
-                    .distinctBy { it.id }
-            }
+            when (destination) {
+                is AppDestination.Reader -> {
+                    // Isolate Reader state observation from Library state so page turns never trigger Library recompositions
+                    val readerState by readerViewModel.uiState.collectAsState()
+                    ReaderScreen(
+                        uiState = readerState,
+                        viewModel = readerViewModel,
+                        onBackToLibrary = {
+                            destination = AppDestination.Library
+                        },
+                        onOpenNextBookInSeries = { nextBook ->
+                            val currentLibraryState = libraryViewModel.uiState.value
+                            val allKnown = (currentLibraryState.displayedBooks +
+                                currentLibraryState.activeSeriesBooks +
+                                currentLibraryState.seriesGroups.flatMap { it.books } +
+                                currentLibraryState.standaloneBooksInGroupedMode)
+                                .distinctBy { it.id }
+                            readerViewModel.openBook(nextBook, allKnown)
+                            destination = AppDestination.Reader(nextBook.id)
+                        }
+                    )
+                }
 
-            LibriluxTheme(darkTheme = libraryState.isDarkMode) {
-                when (destination) {
-                    is AppDestination.Library -> {
-                        LibraryScreen(
-                            uiState = libraryState,
-                            viewModel = libraryViewModel,
-                            onOpenReader = { book ->
-                                readerViewModel.openBook(book, allKnownBooks)
-                                destination = AppDestination.Reader(book.id)
-                            },
-                            onOpenSettings = {
-                                destination = AppDestination.Settings
-                            },
-                            onOpenOpdsCatalog = {
-                                destination = AppDestination.OpdsCatalog
-                            }
-                        )
+                else -> {
+                    val libraryState by libraryViewModel.uiState.collectAsState()
+                    val allKnownBooks: List<BookItem> = remember(
+                        libraryState.displayedBooks,
+                        libraryState.activeSeriesBooks,
+                        libraryState.seriesGroups,
+                        libraryState.standaloneBooksInGroupedMode
+                    ) {
+                        (libraryState.displayedBooks +
+                            libraryState.activeSeriesBooks +
+                            libraryState.seriesGroups.flatMap { it.books } +
+                            libraryState.standaloneBooksInGroupedMode)
+                            .distinctBy { it.id }
                     }
 
-                    is AppDestination.Reader -> {
-                        ReaderScreen(
-                            uiState = readerState,
-                            viewModel = readerViewModel,
-                            onBackToLibrary = {
-                                destination = AppDestination.Library
-                            },
-                            onOpenNextBookInSeries = { nextBook ->
-                                readerViewModel.openBook(nextBook, allKnownBooks)
-                                destination = AppDestination.Reader(nextBook.id)
+                    LibriluxTheme(darkTheme = libraryState.isDarkMode) {
+                        when (destination) {
+                            is AppDestination.Library -> {
+                                LibraryScreen(
+                                    uiState = libraryState,
+                                    viewModel = libraryViewModel,
+                                    onOpenReader = { book ->
+                                        readerViewModel.openBook(book, allKnownBooks)
+                                        destination = AppDestination.Reader(book.id)
+                                    },
+                                    onOpenSettings = {
+                                        destination = AppDestination.Settings
+                                    },
+                                    onOpenOpdsCatalog = {
+                                        destination = AppDestination.OpdsCatalog
+                                    }
+                                )
                             }
-                        )
-                    }
 
-                    is AppDestination.Settings -> {
-                        SettingsStagePlaceholderScreen(
-                            libraryTreeUri = libraryState.libraryTreeUri,
-                            isDarkMode = libraryState.isDarkMode,
-                            onToggleDarkMode = { libraryViewModel.toggleDarkMode() },
-                            onBackToLibrary = {
-                                destination = AppDestination.Library
+                            is AppDestination.Settings -> {
+                                SettingsStagePlaceholderScreen(
+                                    libraryTreeUri = libraryState.libraryTreeUri,
+                                    isDarkMode = libraryState.isDarkMode,
+                                    onToggleDarkMode = { libraryViewModel.toggleDarkMode() },
+                                    onBackToLibrary = {
+                                        destination = AppDestination.Library
+                                    }
+                                )
                             }
-                        )
-                    }
 
-                    is AppDestination.OpdsCatalog -> {
-                        OpdsStagePlaceholderScreen(
-                            onBackToLibrary = {
-                                destination = AppDestination.Library
+                            is AppDestination.OpdsCatalog -> {
+                                OpdsStagePlaceholderScreen(
+                                    onBackToLibrary = {
+                                        destination = AppDestination.Library
+                                    }
+                                )
                             }
-                        )
+
+                            is AppDestination.Reader -> Unit
+                        }
                     }
                 }
             }

@@ -18,9 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -30,6 +28,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -46,12 +47,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.librilux.app.domain.model.BookItem
 import com.librilux.app.domain.model.LibraryViewMode
+import com.librilux.app.domain.model.Shelf
 import com.librilux.app.domain.model.SortField
+import com.librilux.app.domain.model.SortOrder
 import com.librilux.app.ui.theme.DotMatrixDivider
 import com.librilux.app.ui.theme.IndustrialButton
 import com.librilux.app.ui.theme.LibriluxTheme
 import com.librilux.app.ui.theme.LogoPlaceholder
-import com.librilux.app.ui.theme.TechnicalBadge
 
 @Composable
 fun LibraryScreen(
@@ -70,13 +72,11 @@ fun LibraryScreen(
     var inspectedBookId by remember { mutableStateOf<Long?>(null) }
     var bookPendingRemoval by remember { mutableStateOf<BookItem?>(null) }
 
-    // Look up latest BookItem from state so edits reflect live
     val inspectedBook = remember(inspectedBookId, uiState.displayedBooks, uiState.activeSeriesBooks) {
         if (inspectedBookId == null) null
         else (uiState.displayedBooks + uiState.activeSeriesBooks).firstOrNull { it.id == inspectedBookId }
     }
 
-    // SAF Directory Picker for user's Book Storage Directory
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri: Uri? ->
@@ -85,7 +85,6 @@ fun LibraryScreen(
         }
     }
 
-    // SAF Multi-File Picker for importing books from device into Library Folder
     val bookFilePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
@@ -94,7 +93,6 @@ fun LibraryScreen(
         }
     }
 
-    // Back handler when inside a Series drill-down view
     BackHandler(enabled = uiState.activeSeriesName != null) {
         viewModel.closeSeriesGroup()
     }
@@ -105,7 +103,7 @@ fun LibraryScreen(
             .background(colors.background)
             .statusBarsPadding()
     ) {
-        // 1. Industrial Top System Header
+        // 1. Top Bar (buttons kept as FIND, DRK/LGT, + IMPORT, CFG)
         TopIndustrialBar(
             isDarkMode = uiState.isDarkMode,
             isSyncing = uiState.isSyncing,
@@ -131,7 +129,7 @@ fun LibraryScreen(
             )
         }
 
-        // 3. Sync Progress / Status Banner Strip
+        // 3. Sync Progress / Status Banner
         if (uiState.isSyncing) {
             Column(
                 modifier = Modifier
@@ -140,7 +138,7 @@ fun LibraryScreen(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = (uiState.syncStatusMessage ?: "SYNCING LIBRARY FOLDER...").uppercase(),
+                    text = uiState.syncStatusMessage ?: "Syncing...",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.accentOrange,
                     maxLines = 1,
@@ -173,44 +171,50 @@ fun LibraryScreen(
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "[DISMISS]",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "×",
+                    style = MaterialTheme.typography.labelMedium,
                     color = colors.accentOrange
                 )
             }
         }
 
-        // 4. Custom Shelves Strip
-        ShelvesFilterStrip(
+        // 4. Unified Shelves + Sort Dropdown Strip
+        ShelvesAndSortRow(
             allBooksCount = uiState.allBooksCount,
             shelves = uiState.shelves,
             selectedShelfId = uiState.selectedShelfId,
+            sortField = uiState.sortField,
+            sortOrder = uiState.sortOrder,
+            groupBySeries = uiState.groupBySeries,
+            viewMode = uiState.viewMode,
             onSelectShelf = { id ->
                 viewModel.selectShelf(id)
                 viewModel.closeSeriesGroup()
             },
-            onManageShelves = { showShelfDialog = true }
+            onManageShelves = { showShelfDialog = true },
+            onSelectSortField = viewModel::setSortField,
+            onToggleSortOrder = viewModel::toggleSortOrder,
+            onToggleGroupBySeries = { viewModel.setGroupBySeries(!uiState.groupBySeries) },
+            onToggleViewMode = {
+                val next = if (uiState.viewMode == LibraryViewMode.GRID) {
+                    LibraryViewMode.TECHNICAL_LIST
+                } else {
+                    LibraryViewMode.GRID
+                }
+                viewModel.setViewMode(next)
+            }
         )
 
-        // 5. Series Drill-Down View OR Main Library Controls + Content
+        // 5. Series Drill-Down View OR Main Library Content
         if (uiState.activeSeriesName != null) {
             SeriesDrilldownHeader(
                 seriesName = uiState.activeSeriesName,
                 bookCount = uiState.activeSeriesBooks.size,
                 sortField = uiState.activeSeriesSortField,
                 sortOrder = uiState.activeSeriesSortOrder,
-                viewMode = uiState.viewMode,
                 onBack = { viewModel.closeSeriesGroup() },
                 onSelectSortField = viewModel::setSeriesSortField,
                 onToggleSortOrder = viewModel::toggleSeriesSortOrder,
-                onToggleViewMode = {
-                    val next = if (uiState.viewMode == LibraryViewMode.GRID) {
-                        LibraryViewMode.TECHNICAL_LIST
-                    } else {
-                        LibraryViewMode.GRID
-                    }
-                    viewModel.setViewMode(next)
-                },
                 onShelveSeries = { showAssignSeriesShelfDialog = true }
             )
 
@@ -222,26 +226,6 @@ fun LibraryScreen(
                 modifier = Modifier.weight(1f)
             )
         } else {
-            // Main Library Sort, Group by Series & View Mode Bar
-            LibrarySortAndDisplayBar(
-                sortField = uiState.sortField,
-                sortOrder = uiState.sortOrder,
-                groupBySeries = uiState.groupBySeries,
-                viewMode = uiState.viewMode,
-                onSelectSortField = viewModel::setSortField,
-                onToggleSortOrder = viewModel::toggleSortOrder,
-                onToggleGroupBySeries = { viewModel.setGroupBySeries(!uiState.groupBySeries) },
-                onToggleViewMode = {
-                    val next = if (uiState.viewMode == LibraryViewMode.GRID) {
-                        LibraryViewMode.TECHNICAL_LIST
-                    } else {
-                        LibraryViewMode.GRID
-                    }
-                    viewModel.setViewMode(next)
-                }
-            )
-
-            // Storage Directory Setup Banner if not yet configured
             if (uiState.libraryTreeUri.isNullOrBlank()) {
                 StorageSetupCallout(
                     onSelectDirectory = { folderPickerLauncher.launch(null) },
@@ -249,7 +233,6 @@ fun LibraryScreen(
                 )
             }
 
-            // Main Library Content Area
             Box(modifier = Modifier.weight(1f)) {
                 val isEmpty = if (uiState.groupBySeries) {
                     uiState.seriesGroups.isEmpty() && uiState.standaloneBooksInGroupedMode.isEmpty()
@@ -288,7 +271,7 @@ fun LibraryScreen(
         }
     }
 
-    // --- Modals & Dialogs ---
+    // --- Dialogs ---
 
     if (showImportDialog) {
         ImportAndSyncDialog(
@@ -448,11 +431,6 @@ private fun SearchStrip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            text = "QUERY //",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.accentOrange
-        )
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -462,7 +440,7 @@ private fun SearchStrip(
         ) {
             if (query.isEmpty()) {
                 Text(
-                    text = "Filter by title, author, series, or format…",
+                    text = "Search books...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkMuted.copy(alpha = 0.6f)
                 )
@@ -484,43 +462,188 @@ private fun SearchStrip(
     }
 }
 
+/**
+ * Single row combining the `ALL` & `+ SHELVES` pills on the left and the Sort Dropdown on the right.
+ */
 @Composable
-private fun ShelvesFilterStrip(
+private fun ShelvesAndSortRow(
     allBooksCount: Int,
-    shelves: List<com.librilux.app.domain.model.Shelf>,
+    shelves: List<Shelf>,
     selectedShelfId: Long?,
+    sortField: SortField,
+    sortOrder: SortOrder,
+    groupBySeries: Boolean,
+    viewMode: LibraryViewMode,
     onSelectShelf: (Long?) -> Unit,
-    onManageShelves: () -> Unit
+    onManageShelves: () -> Unit,
+    onSelectSortField: (SortField) -> Unit,
+    onToggleSortOrder: () -> Unit,
+    onToggleGroupBySeries: () -> Unit,
+    onToggleViewMode: () -> Unit
 ) {
     val colors = LibriluxTheme.colors
-    Row(
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    val sortOptions = listOf(
+        SortField.TITLE,
+        SortField.AUTHOR,
+        SortField.LAST_READ,
+        SortField.RELEASE_DATE
+    )
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.background)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        ShelfPill(
-            label = "ALL [$allBooksCount]",
-            selected = selectedShelfId == null,
-            onClick = { onSelectShelf(null) }
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left: Scrollable Shelves strip
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ShelfPill(
+                    label = "ALL [$allBooksCount]",
+                    selected = selectedShelfId == null,
+                    onClick = { onSelectShelf(null) }
+                )
 
-        shelves.forEach { shelf ->
-            ShelfPill(
-                label = "${shelf.name.uppercase()} [${shelf.bookCount}]",
-                selected = selectedShelfId == shelf.id,
-                onClick = { onSelectShelf(shelf.id) }
-            )
+                shelves.forEach { shelf ->
+                    ShelfPill(
+                        label = "${shelf.name.uppercase()} [${shelf.bookCount}]",
+                        selected = selectedShelfId == shelf.id,
+                        onClick = { onSelectShelf(shelf.id) }
+                    )
+                }
+
+                ShelfPill(
+                    label = "+ SHELVES",
+                    selected = false,
+                    isAction = true,
+                    onClick = onManageShelves
+                )
+            }
+
+            // Right: Series toggle + Sort Dropdown
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 8.dp)
+            ) {
+                ShelfPill(
+                    label = "SERIES",
+                    selected = groupBySeries,
+                    onClick = onToggleGroupBySeries
+                )
+
+                Box {
+                    ShelfPill(
+                        label = "${sortField.label} ${sortOrder.symbol} ▾",
+                        selected = false,
+                        onClick = { sortMenuExpanded = true }
+                    )
+
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                        modifier = Modifier
+                            .background(colors.surface)
+                            .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                    ) {
+                        sortOptions.forEach { option ->
+                            val isSelected = sortField == option
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = option.label,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            ),
+                                            color = if (isSelected) colors.accentOrange else colors.inkPrimary
+                                        )
+                                        if (isSelected) {
+                                            Text(
+                                                text = sortOrder.symbol,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = colors.accentOrange
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    onSelectSortField(option)
+                                    sortMenuExpanded = false
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(color = colors.gridLine)
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (sortOrder == SortOrder.ASC) "Order: Ascending ↑" else "Order: Descending ↓",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkPrimary
+                                )
+                            },
+                            onClick = {
+                                onToggleSortOrder()
+                                sortMenuExpanded = false
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (groupBySeries) "✓ Group by Series" else "Group by Series",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (groupBySeries) colors.accentOrange else colors.inkPrimary
+                                )
+                            },
+                            onClick = {
+                                onToggleGroupBySeries()
+                                sortMenuExpanded = false
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (viewMode == LibraryViewMode.GRID) "View: Grid (Switch to List)" else "View: List (Switch to Grid)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkPrimary
+                                )
+                            },
+                            onClick = {
+                                onToggleViewMode()
+                                sortMenuExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
         }
 
-        ShelfPill(
-            label = "+ SHELVES",
-            selected = false,
-            isAction = true,
-            onClick = onManageShelves
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colors.gridLine)
         )
     }
 }
@@ -561,159 +684,29 @@ private fun ShelfPill(
             style = MaterialTheme.typography.labelMedium.copy(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             ),
-            color = fg
-        )
-    }
-}
-
-@Composable
-private fun LibrarySortAndDisplayBar(
-    sortField: SortField,
-    sortOrder: com.librilux.app.domain.model.SortOrder,
-    groupBySeries: Boolean,
-    viewMode: LibraryViewMode,
-    onSelectSortField: (SortField) -> Unit,
-    onToggleSortOrder: () -> Unit,
-    onToggleGroupBySeries: () -> Unit,
-    onToggleViewMode: () -> Unit
-) {
-    val colors = LibriluxTheme.colors
-    val librarySortOptions = listOf(
-        SortField.TITLE,
-        SortField.AUTHOR,
-        SortField.LAST_READ,
-        SortField.RELEASE_DATE
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surface)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.gridLine)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "SORT:",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkMuted
-            )
-
-            librarySortOptions.forEach { option ->
-                val isSelected = sortField == option
-                Box(
-                    modifier = Modifier
-                        .background(
-                            if (isSelected) colors.inkPrimary else colors.surfaceElevated,
-                            RoundedCornerShape(2.dp)
-                        )
-                        .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
-                        .clickable { onSelectSortField(option) }
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = option.shortCode,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                        ),
-                        color = if (isSelected) colors.background else colors.inkPrimary
-                    )
-                }
-            }
-
-            // Direction toggle
-            Box(
-                modifier = Modifier
-                    .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
-                    .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
-                    .clickable(onClick = onToggleSortOrder)
-                    .padding(horizontal = 7.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = sortOrder.symbol,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.accentOrange
-                )
-            }
-
-            Spacer(modifier = Modifier.width(4.dp))
-
-            // Group by Series toggle
-            Box(
-                modifier = Modifier
-                    .background(
-                        if (groupBySeries) colors.accentOrange else colors.surfaceElevated,
-                        RoundedCornerShape(2.dp)
-                    )
-                    .border(
-                        1.dp,
-                        if (groupBySeries) colors.accentOrange else colors.gridLine,
-                        RoundedCornerShape(2.dp)
-                    )
-                    .clickable(onClick = onToggleGroupBySeries)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = if (groupBySeries) "SERIES: ON" else "SERIES: OFF",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (groupBySeries) colors.background else colors.inkPrimary
-                )
-            }
-
-            // View Mode toggle (GRID vs LIST)
-            Box(
-                modifier = Modifier
-                    .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
-                    .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
-                    .clickable(onClick = onToggleViewMode)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "VIEW: ${viewMode.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkPrimary
-                )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(colors.gridLine)
+            color = fg,
+            maxLines = 1
         )
     }
 }
 
 /**
- * Header and sort controls when viewing a specific Series (drill-down from Group by Series).
- * Supports sorting books within the series by Series Order (`ORD`), Release Date (`REL`),
- * Title (`TTL`), or Last Read (`LRD`).
+ * Header and sort dropdown when viewing a specific Series.
  */
 @Composable
 private fun SeriesDrilldownHeader(
     seriesName: String,
     bookCount: Int,
     sortField: SortField,
-    sortOrder: com.librilux.app.domain.model.SortOrder,
-    viewMode: LibraryViewMode,
+    sortOrder: SortOrder,
     onBack: () -> Unit,
     onSelectSortField: (SortField) -> Unit,
     onToggleSortOrder: () -> Unit,
-    onToggleViewMode: () -> Unit,
     onShelveSeries: () -> Unit
 ) {
     val colors = LibriluxTheme.colors
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
     val seriesSortOptions = listOf(
         SortField.SERIES_INDEX,
         SortField.RELEASE_DATE,
@@ -726,8 +719,7 @@ private fun SeriesDrilldownHeader(
             .fillMaxWidth()
             .background(colors.surface)
             .border(1.dp, colors.accentOrange)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -740,16 +732,11 @@ private fun SeriesDrilldownHeader(
                 modifier = Modifier.weight(1f)
             ) {
                 IndustrialButton(
-                    text = "← BACK",
+                    text = "← Back",
                     onClick = onBack,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "SERIES // $bookCount VOLS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.accentOrange
-                    )
                     Text(
                         text = seriesName,
                         style = MaterialTheme.typography.titleLarge,
@@ -757,77 +744,87 @@ private fun SeriesDrilldownHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-            }
-
-            IndustrialButton(
-                text = "+ SHELVE SERIES",
-                onClick = onShelveSeries,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "SERIES SORT:",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkMuted
-            )
-
-            seriesSortOptions.forEach { option ->
-                val isSelected = sortField == option
-                Box(
-                    modifier = Modifier
-                        .background(
-                            if (isSelected) colors.accentOrange else colors.surfaceElevated,
-                            RoundedCornerShape(2.dp)
-                        )
-                        .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
-                        .clickable { onSelectSortField(option) }
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
-                ) {
                     Text(
-                        text = option.label.uppercase(),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                        ),
-                        color = if (isSelected) colors.background else colors.inkPrimary
+                        text = "$bookCount books",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted
                     )
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
-                    .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
-                    .clickable(onClick = onToggleSortOrder)
-                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = sortOrder.symbol,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.accentOrange
+                IndustrialButton(
+                    text = "+ Shelf",
+                    onClick = onShelveSeries,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)
                 )
-            }
 
-            Box(
-                modifier = Modifier
-                    .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
-                    .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
-                    .clickable(onClick = onToggleViewMode)
-                    .padding(horizontal = 7.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = viewMode.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkPrimary
-                )
+                Box {
+                    ShelfPill(
+                        label = "${sortField.label} ${sortOrder.symbol} ▾",
+                        selected = false,
+                        onClick = { sortMenuExpanded = true }
+                    )
+
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false },
+                        modifier = Modifier
+                            .background(colors.surface)
+                            .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                    ) {
+                        seriesSortOptions.forEach { option ->
+                            val isSelected = sortField == option
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = option.label,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            ),
+                                            color = if (isSelected) colors.accentOrange else colors.inkPrimary
+                                        )
+                                        if (isSelected) {
+                                            Text(
+                                                text = sortOrder.symbol,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = colors.accentOrange
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    onSelectSortField(option)
+                                    sortMenuExpanded = false
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(color = colors.gridLine)
+
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (sortOrder == SortOrder.ASC) "Order: Ascending ↑" else "Order: Descending ↓",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkPrimary
+                                )
+                            },
+                            onClick = {
+                                onToggleSortOrder()
+                                sortMenuExpanded = false
+                            }
+                        )
+                    }
+                }
             }
         }
     }
@@ -881,7 +878,6 @@ private fun GroupedSeriesAndBooksViewport(
     onOpenReader: (BookItem) -> Unit,
     onOpenDetails: (BookItem) -> Unit
 ) {
-    val colors = LibriluxTheme.colors
     if (uiState.viewMode == LibraryViewMode.GRID) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 148.dp),
@@ -892,9 +888,7 @@ private fun GroupedSeriesAndBooksViewport(
         ) {
             if (uiState.seriesGroups.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    SectionDividerHeader(
-                        title = "SERIES COLLECTIONS // ${uiState.seriesGroups.size}"
-                    )
+                    SectionDividerHeader(title = "Series (${uiState.seriesGroups.size})")
                 }
                 items(
                     uiState.seriesGroups,
@@ -909,9 +903,7 @@ private fun GroupedSeriesAndBooksViewport(
 
             if (uiState.standaloneBooksInGroupedMode.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    SectionDividerHeader(
-                        title = "STANDALONE VOLUMES // ${uiState.standaloneBooksInGroupedMode.size}"
-                    )
+                    SectionDividerHeader(title = "Books (${uiState.standaloneBooksInGroupedMode.size})")
                 }
                 items(
                     uiState.standaloneBooksInGroupedMode,
@@ -933,9 +925,7 @@ private fun GroupedSeriesAndBooksViewport(
         ) {
             if (uiState.seriesGroups.isNotEmpty()) {
                 item {
-                    SectionDividerHeader(
-                        title = "SERIES COLLECTIONS // ${uiState.seriesGroups.size}"
-                    )
+                    SectionDividerHeader(title = "Series (${uiState.seriesGroups.size})")
                 }
                 items(
                     uiState.seriesGroups,
@@ -951,9 +941,7 @@ private fun GroupedSeriesAndBooksViewport(
             if (uiState.standaloneBooksInGroupedMode.isNotEmpty()) {
                 item {
                     Spacer(modifier = Modifier.height(6.dp))
-                    SectionDividerHeader(
-                        title = "STANDALONE VOLUMES // ${uiState.standaloneBooksInGroupedMode.size}"
-                    )
+                    SectionDividerHeader(title = "Books (${uiState.standaloneBooksInGroupedMode.size})")
                 }
                 items(
                     uiState.standaloneBooksInGroupedMode,
@@ -1002,24 +990,18 @@ private fun StorageSetupCallout(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            TechnicalBadge(text = "REQUIRED // STORAGE", accent = true)
-            Text(
-                text = "DESIGNATE BOOK STORAGE DIRECTORY",
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.inkPrimary
-            )
-        }
         Text(
-            text = "Librilux never stores books in internal app-private storage. Select a folder on your device where you can drop books to sync, and where imported & OPDS books will be organized.",
+            text = "Select Library Folder",
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.inkPrimary
+        )
+        Text(
+            text = "Choose a folder on your device where your books are stored.",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.inkMuted
         )
         IndustrialButton(
-            text = "SELECT BOOK STORAGE FOLDER →",
+            text = "Select Folder",
             onClick = onSelectDirectory,
             isPrimary = true
         )
@@ -1051,26 +1033,17 @@ private fun EmptyLibraryState(
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            TechnicalBadge(
-                text = if (hasSearchOrFilter) "0 MATCHES" else "LIBRARY EMPTY // 00",
-                accent = true
-            )
-
             Text(
-                text = if (hasSearchOrFilter) {
-                    "NO BOOKS MATCH CURRENT FILTER"
-                } else {
-                    "NO VOLUMES INDEXED"
-                },
+                text = if (hasSearchOrFilter) "No matching books" else "No books in library",
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.inkPrimary
             )
 
             Text(
                 text = if (hasSearchOrFilter) {
-                    "Clear your search query or switch shelves to view all books."
+                    "Clear your search or switch shelves to view all books."
                 } else {
-                    "Supported formats: EPUB, MOBI, AZW, AZW3 (KF8), PDF, TXT, HTML. Drop books directly into your Library Folder and sync, or import files from your device or OPDS catalog."
+                    "Drop books into your library folder and sync, or import files from your device or OPDS."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inkMuted
@@ -1080,31 +1053,30 @@ private fun EmptyLibraryState(
 
             if (!hasStorageFolder) {
                 IndustrialButton(
-                    text = "1. SELECT BOOK STORAGE FOLDER",
+                    text = "Select Library Folder",
                     onClick = onSelectStorageFolder,
                     isPrimary = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             } else {
                 IndustrialButton(
-                    text = "SYNC LIBRARY FOLDER",
+                    text = "Sync Folder",
                     onClick = onSyncFolder,
                     isPrimary = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 IndustrialButton(
-                    text = "IMPORT BOOK FILE(S) FROM DEVICE",
+                    text = "Import Files",
                     onClick = onImportFiles,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
 
             IndustrialButton(
-                text = "CONNECT OPDS CATALOG (STAGE 4)",
+                text = "OPDS Catalog",
                 onClick = onOpenOpds,
                 modifier = Modifier.fillMaxWidth()
             )
         }
     }
 }
-

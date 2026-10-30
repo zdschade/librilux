@@ -5,6 +5,7 @@ import org.w3c.dom.Element
 import org.w3c.dom.NodeList
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.net.URLDecoder
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -13,7 +14,7 @@ import javax.xml.parsers.DocumentBuilderFactory
  * Reads `META-INF/container.xml`, parses the package `.opf` document, extracts Dublin Core
  * tags (`dc:title`, `dc:creator`, `dc:date`, `dc:description`), Calibre series metadata
  * (`calibre:series`, `calibre:series_index`), EPUB 3 `belongs-to-collection` properties,
- * spine length, and cover image bytes.
+ * title-based series patterns via [SeriesHeuristics], and cover image bytes.
  */
 object EpubMetadataParser {
 
@@ -28,7 +29,6 @@ object EpubMetadataParser {
             while (entry != null) {
                 if (!entry.isDirectory) {
                     val name = entry.name.replace('\\', '/')
-                    // Read XML/OPF/NCX files and potential image files up to 4MB
                     val lower = name.lowercase()
                     val isMetadataFile = lower.endsWith(".opf") ||
                         lower.endsWith("container.xml") ||
@@ -38,7 +38,7 @@ object EpubMetadataParser {
                         lower.endsWith(".png") ||
                         lower.endsWith(".webp")
                     if (isMetadataFile || isImageFile) {
-                        val bytes = readBoundedBytes(zis, maxBytes = 4 * 1024 * 1024)
+                        val bytes = readBoundedBytes(zis, maxBytes = 8 * 1024 * 1024)
                         if (bytes != null) {
                             entries[name] = bytes
                         }
@@ -55,7 +55,6 @@ object EpubMetadataParser {
                     String(entries[it] ?: ByteArray(0)).contains("EncryptedData"))
         }
 
-        // Locate OPF path via META-INF/container.xml or fallback to first .opf entry
         val containerBytes = entries.entries.firstOrNull {
             it.key.equals("META-INF/container.xml", ignoreCase = true)
         }?.value
@@ -64,9 +63,12 @@ object EpubMetadataParser {
             ?: entries.keys.firstOrNull { it.lowercase().endsWith(".opf") }
 
         if (opfPath == null) {
+            val titleSeries = SeriesHeuristics.extractFromTitle(fallbackTitle)
             return ExtractedBookMetadata(
                 title = fallbackTitle,
                 author = fallbackAuthor,
+                seriesName = titleSeries.seriesName,
+                seriesIndex = titleSeries.seriesIndex,
                 isDrmProtected = hasDrm
             )
         }
@@ -93,11 +95,13 @@ object EpubMetadataParser {
     internal fun extractOpfPathFromContainer(containerBytes: ByteArray): String? {
         return runCatching {
             val doc = parseXmlDocument(containerBytes)
-            val rootfiles = doc.getElementsByTagName("rootfile")
-            for (i in 0 until rootfiles.length) {
-                val el = rootfiles.item(i) as? Element ?: continue
-                val fullPath = el.getAttribute("full-path")
-                if (fullPath.isNotBlank()) return@runCatching fullPath.replace('\\', '/')
+            val allNodes = doc.getElementsByTagName("*")
+            for (i in 0 until allNodes.length) {
+                val el = allNodes.item(i) as? Element ?: continue
+                if (matchesTag(el.tagName, "rootfile")) {
+                    val fullPath = el.getAttribute("full-path")
+                    if (fullPath.isNotBlank()) return@runCatching fullPath.replace('\\', '/')
+                }
             }
             null
         }.getOrNull()
@@ -113,52 +117,55 @@ object EpubMetadataParser {
     ): ExtractedBookMetadata {
         return runCatching {
             val doc = parseXmlDocument(opfBytes)
+            val allNodes = doc.getElementsByTagName("*")
 
-            val title = firstElementText(doc.getElementsByTagName("*"), "title", "dc:title")
+            val rawTitle = firstElementText(allNodes, "title", "dc:title")
                 ?.takeIf { it.isNotBlank() } ?: fallbackTitle
 
-            val author = firstElementText(doc.getElementsByTagName("*"), "creator", "dc:creator")
+            val author = firstElementText(allNodes, "creator", "dc:creator")
                 ?.takeIf { it.isNotBlank() } ?: fallbackAuthor
 
-            val rawDate = firstElementText(doc.getElementsByTagName("*"), "date", "dc:date")
+            val rawDate = firstElementText(allNodes, "date", "dc:date")
             val releaseDate = normalizeDate(rawDate)
 
-            val description = firstElementText(doc.getElementsByTagName("*"), "description", "dc:description")
+            val description = firstElementText(allNodes, "description", "dc:description")
 
             var seriesName: String? = null
             var seriesIndex: Double? = null
             var coverMetaId: String? = null
 
-            // Collect <meta> elements for Calibre and EPUB 3 collection metadata
-            val metaNodes = doc.getElementsByTagName("meta")
             val collectionIdToName = mutableMapOf<String, String>()
             val collectionIdToPosition = mutableMapOf<String, Double>()
 
-            for (i in 0 until metaNodes.length) {
-                val meta = metaNodes.item(i) as? Element ?: continue
-                val nameAttr = meta.getAttribute("name").lowercase()
-                val contentAttr = meta.getAttribute("content").trim()
-                val propertyAttr = meta.getAttribute("property").lowercase()
-                val idAttr = meta.getAttribute("id")
-                val refinesAttr = meta.getAttribute("refines").removePrefix("#")
+            // Scan all <meta> or <opf:meta> elements
+            for (i in 0 until allNodes.length) {
+                val el = allNodes.item(i) as? Element ?: continue
+                if (!matchesTag(el.tagName, "meta")) continue
+
+                val nameAttr = el.getAttribute("name").lowercase().trim()
+                val contentAttr = el.getAttribute("content").trim()
+                val propertyAttr = el.getAttribute("property").lowercase().trim()
+                val idAttr = el.getAttribute("id").trim()
+                val refinesAttr = el.getAttribute("refines").removePrefix("#").trim()
 
                 when {
-                    nameAttr == "calibre:series" && contentAttr.isNotEmpty() -> {
+                    (nameAttr == "calibre:series" || nameAttr == "series") && contentAttr.isNotEmpty() -> {
                         seriesName = contentAttr
                     }
-                    nameAttr == "calibre:series_index" && contentAttr.isNotEmpty() -> {
+                    (nameAttr == "calibre:series_index" || nameAttr == "series_index") && contentAttr.isNotEmpty() -> {
                         seriesIndex = contentAttr.toDoubleOrNull()
                     }
                     nameAttr == "cover" && contentAttr.isNotEmpty() -> {
                         coverMetaId = contentAttr
                     }
-                    propertyAttr == "belongs-to-collection" && meta.textContent.isNotBlank() -> {
-                        val colName = meta.textContent.trim()
+                    propertyAttr == "belongs-to-collection" && el.textContent.isNotBlank() -> {
+                        val colName = el.textContent.trim()
                         if (seriesName == null) seriesName = colName
                         if (idAttr.isNotEmpty()) collectionIdToName[idAttr] = colName
                     }
-                    propertyAttr == "group-position" && meta.textContent.isNotBlank() -> {
-                        val pos = meta.textContent.trim().toDoubleOrNull()
+                    (propertyAttr == "group-position" || propertyAttr == "calibre:series_index") &&
+                        el.textContent.isNotBlank() -> {
+                        val pos = el.textContent.trim().toDoubleOrNull()
                         if (pos != null) {
                             if (seriesIndex == null) seriesIndex = pos
                             if (refinesAttr.isNotEmpty()) collectionIdToPosition[refinesAttr] = pos
@@ -173,43 +180,73 @@ object EpubMetadataParser {
                 seriesIndex = collectionIdToPosition[firstEntry.key] ?: seriesIndex
             }
 
-            // Count spine itemrefs for totalLocations (chapters)
-            val spineItems = doc.getElementsByTagName("itemref")
-            val spineCount = spineItems.length.coerceAtLeast(1)
+            // Also parse series and book number from the title if not explicitly in <meta>
+            val titleSeries = SeriesHeuristics.extractFromTitle(rawTitle)
+            if (seriesName.isNullOrBlank() && !titleSeries.seriesName.isNullOrBlank()) {
+                seriesName = titleSeries.seriesName
+            }
+            if (seriesIndex == null && titleSeries.seriesIndex != null) {
+                seriesIndex = titleSeries.seriesIndex
+            }
+            if (seriesIndex == null && !seriesName.isNullOrBlank()) {
+                seriesIndex = SeriesHeuristics.extractBookNumberOnly(rawTitle)
+            }
 
-            // Locate cover href from <manifest>
-            var coverHref: String? = null
-            val itemNodes = doc.getElementsByTagName("item")
-            for (i in 0 until itemNodes.length) {
-                val item = itemNodes.item(i) as? Element ?: continue
+            // Count spine itemrefs
+            var spineCount = 0
+            for (i in 0 until allNodes.length) {
+                val el = allNodes.item(i) as? Element ?: continue
+                if (matchesTag(el.tagName, "itemref")) spineCount++
+            }
+            spineCount = spineCount.coerceAtLeast(1)
+
+            // Locate cover image from <manifest>
+            var primaryCoverHref: String? = null
+            var secondaryCoverHref: String? = null
+
+            for (i in 0 until allNodes.length) {
+                val item = allNodes.item(i) as? Element ?: continue
+                if (!matchesTag(item.tagName, "item")) continue
+
                 val id = item.getAttribute("id")
                 val href = item.getAttribute("href")
                 val properties = item.getAttribute("properties").lowercase()
                 val mediaType = item.getAttribute("media-type").lowercase()
+                val isImage = mediaType.startsWith("image/") ||
+                    href.lowercase().let {
+                        it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp")
+                    }
 
-                if (properties.contains("cover-image") || (coverMetaId != null && id == coverMetaId)) {
-                    coverHref = href
+                if (!isImage) continue
+
+                if (properties.contains("cover-image") ||
+                    (coverMetaId != null && (id.equals(coverMetaId, ignoreCase = true) || href.equals(coverMetaId, ignoreCase = true)))
+                ) {
+                    primaryCoverHref = href
                     break
                 }
-                if (coverHref == null && mediaType.startsWith("image/") &&
+
+                if (secondaryCoverHref == null &&
                     (id.contains("cover", ignoreCase = true) || href.contains("cover", ignoreCase = true))
                 ) {
-                    coverHref = href
+                    secondaryCoverHref = href
                 }
             }
 
-            val coverBytes = coverHref?.let { href ->
-                val resolvedPath = if (opfDir.isEmpty()) href else "$opfDir/$href"
-                zipEntries[resolvedPath]
-                    ?: zipEntries.entries.firstOrNull {
-                        it.key.equals(resolvedPath, ignoreCase = true) ||
-                            it.key.endsWith("/$href", ignoreCase = true) ||
-                            it.key.equals(href, ignoreCase = true)
-                    }?.value
+            val chosenHref = primaryCoverHref ?: secondaryCoverHref ?: coverMetaId
+            var coverBytes: ByteArray? = chosenHref?.let { resolveEntryBytes(it, opfDir, zipEntries) }
+
+            // Fallback: if coverHref was not found or pointed to an HTML wrapper, look for any image entry with "cover" in its path
+            if (coverBytes == null) {
+                coverBytes = zipEntries.entries.firstOrNull { (path, _) ->
+                    val lower = path.lowercase()
+                    val isImg = lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")
+                    isImg && lower.contains("cover")
+                }?.value
             }
 
             ExtractedBookMetadata(
-                title = title,
+                title = rawTitle,
                 author = author,
                 seriesName = seriesName,
                 seriesIndex = seriesIndex,
@@ -220,12 +257,55 @@ object EpubMetadataParser {
                 isDrmProtected = isDrmProtected
             )
         }.getOrElse {
+            val titleSeries = SeriesHeuristics.extractFromTitle(fallbackTitle)
             ExtractedBookMetadata(
                 title = fallbackTitle,
                 author = fallbackAuthor,
+                seriesName = titleSeries.seriesName,
+                seriesIndex = titleSeries.seriesIndex,
                 isDrmProtected = isDrmProtected
             )
         }
+    }
+
+    private fun resolveEntryBytes(
+        rawHref: String,
+        opfDir: String,
+        zipEntries: Map<String, ByteArray>
+    ): ByteArray? {
+        val decodedHref = runCatching { URLDecoder.decode(rawHref, "UTF-8") }.getOrDefault(rawHref)
+            .substringBefore('#')
+            .replace('\\', '/')
+            .trimStart('/')
+
+        val combined = if (opfDir.isEmpty()) decodedHref else "$opfDir/$decodedHref"
+        val normalized = normalizeRelativePath(combined)
+
+        return zipEntries[normalized]
+            ?: zipEntries[combined]
+            ?: zipEntries[decodedHref]
+            ?: zipEntries.entries.firstOrNull { (k, _) ->
+                k.equals(normalized, ignoreCase = true) ||
+                    k.equals(decodedHref, ignoreCase = true) ||
+                    k.endsWith("/$decodedHref", ignoreCase = true)
+            }?.value
+    }
+
+    private fun normalizeRelativePath(path: String): String {
+        val parts = mutableListOf<String>()
+        for (segment in path.split('/')) {
+            when (segment) {
+                "", "." -> {}
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts.add(segment)
+            }
+        }
+        return parts.joinToString("/")
+    }
+
+    private fun matchesTag(actualTagName: String, expectedLocalName: String): Boolean {
+        val lower = actualTagName.lowercase()
+        return lower == expectedLocalName || lower.endsWith(":$expectedLocalName")
     }
 
     private fun parseXmlDocument(bytes: ByteArray) =
@@ -273,4 +353,3 @@ object EpubMetadataParser {
         return out.toByteArray()
     }
 }
-

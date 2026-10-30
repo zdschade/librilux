@@ -15,7 +15,7 @@ This document contains essential architectural rules, design conventions, storag
      - The user selects a **Book Storage Directory** on their device via Android Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`).
      - Users can drop books directly into that directory (in any folder hierarchy) and sync to Librilux.
      - Books imported via file picker or downloaded from OPDS are copied into `<LibraryRoot>/<Author>/<Title>/<Filename>` inside that designated directory.
-     - Extracted cover images are saved inside the user's library folder as `cover.jpg` inside the book's `<Author>/<Title>/` folder (or `<LibraryRoot>/.covers/<hash>.jpg` if the user dropped a loose file in the root directory).
+     - Extracted cover images are saved inside `<LibraryRoot>/.covers/<fileHash>.jpg` (uniquely keyed per book so multiple books in the same folder never overwrite or share `cover.jpg`).
 
 ---
 
@@ -28,11 +28,12 @@ All UI screens and components (`com.librilux.app.ui.theme`) adhere to a minimal,
 - **Industrial Accents**:
   - **International Orange (`#FF4F00`)**: Primary interactive accent, active toggles, reading progress indicators, active shelf pills.
   - **Signal Red (`#D71921`)**: Dot-matrix status indicators, destructive actions, and alerts.
-- **Typography**:
-  - Technical labels, metadata badges (`[EPUB]`, `[74%]`, `[SER.02]`), sort controls, and table headers use `FontFamily.Monospace` with uppercase letter spacing.
-  - Book titles and descriptions use clean geometric sans-serif (`FontFamily.SansSerif`).
+- **Typography & Copy**:
+  - Keep the industrial visual aesthetic (sharp `1dp` hairline borders, high-contrast monochrome + International Orange, monospace badges), but **DO NOT use sci-fi/technical flavor text** (no `SYS // E-READER.01`, `VOLS`, `SPEC`, etc.). Keep all text simple, clean, and direct.
+  - Top bar buttons remain compact: `FIND`, `DRK`/`LGT`, `+ IMPORT`, `CFG`.
+  - Sorting and display options live in a compact dropdown right next to the `ALL` and `+ SHELVES` row.
 - **Logo Placeholder**:
-  - Top bar includes a dedicated industrial brand frame (`LogoPlaceholder`) marked `[ LIBRILUX // 01 ]` designed to be cleanly swapped with a vector logo asset later.
+  - Top bar includes a dedicated industrial brand frame (`LogoPlaceholder`) with `LIBRILUX` designed to be cleanly swapped with a vector logo asset later.
 
 ---
 

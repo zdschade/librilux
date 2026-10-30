@@ -30,6 +30,10 @@ object CoverBitmapCache {
         return memoryCache.get(coverUri)
     }
 
+    fun clear() {
+        memoryCache.evictAll()
+    }
+
     suspend fun loadBitmap(context: Context, coverUri: String?): Bitmap? {
         if (coverUri.isNullOrBlank()) return null
         memoryCache.get(coverUri)?.let { return it }

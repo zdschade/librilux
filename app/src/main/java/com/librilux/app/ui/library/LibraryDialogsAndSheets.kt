@@ -49,7 +49,7 @@ import com.librilux.app.ui.theme.TechnicalBadge
 import kotlin.math.roundToInt
 
 /**
- * Industrial input field with visible 1dp technical border and monospace label.
+ * Input field with visible 1dp structural border.
  */
 @Composable
 fun IndustrialTextField(
@@ -65,7 +65,7 @@ fun IndustrialTextField(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
-            text = label.uppercase(),
+            text = label,
             style = MaterialTheme.typography.labelSmall,
             color = colors.inkMuted
         )
@@ -96,7 +96,7 @@ fun IndustrialTextField(
 }
 
 /**
- * Tactile industrial checkbox row (`[X]` / `[ ]`).
+ * Checkbox row with 1dp border.
  */
 @Composable
 fun IndustrialToggleRow(
@@ -132,8 +132,8 @@ fun IndustrialToggleRow(
         ) {
             if (checked) {
                 Text(
-                    text = "×",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    text = "✓",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = colors.background
                 )
             }
@@ -141,7 +141,7 @@ fun IndustrialToggleRow(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = title.uppercase(),
+                text = title,
                 style = MaterialTheme.typography.labelMedium,
                 color = if (checked && isAlert) colors.accentRed else colors.inkPrimary
             )
@@ -158,9 +158,7 @@ fun IndustrialToggleRow(
 }
 
 /**
- * Full Book Details & Metadata Editor modal sheet.
- * Allows inspecting file info, editing Title, Author, Series Name, Series Index, Release Date,
- * assigning Custom Shelves, updating reading progress, opening in Reader, or removing the book.
+ * Book Details & Metadata Editor dialog.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -219,26 +217,24 @@ fun BookDetailsAndEditorDialog(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "BOOK SPEC // ID.${book.id.toString().padStart(4, '0')}",
+                        text = "Book Details",
                         style = MaterialTheme.typography.headlineMedium,
                         color = colors.inkPrimary
                     )
                     IndustrialButton(
-                        text = "CLOSE [X]",
+                        text = "Close",
                         onClick = onDismiss
                     )
                 }
 
-                DotMatrixDivider(accentEvery = 8)
+                DotMatrixDivider()
 
-                // Top Summary Row (Cover + File Metrics + Primary CTA)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -262,27 +258,22 @@ fun BookDetailsAndEditorDialog(
                             TechnicalBadge(text = book.format.badgeLabel, accent = true)
                             TechnicalBadge(text = formatFileSize(book.fileSize))
                             if (book.isDrmProtected) {
-                                TechnicalBadge(text = "DRM LOCKED", alert = true)
+                                TechnicalBadge(text = "DRM", alert = true)
                             }
                         }
 
                         Text(
-                            text = "PATH: ${book.relativePath}",
+                            text = book.relativePath,
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkMuted,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = "SHA256: ${book.fileHash.take(16).uppercase()}…",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkMuted
-                        )
 
                         Spacer(modifier = Modifier.height(4.dp))
 
                         IndustrialButton(
-                            text = "READ BOOK →",
+                            text = "Read Book",
                             onClick = {
                                 onDismiss()
                                 onOpenReader(book)
@@ -293,7 +284,7 @@ fun BookDetailsAndEditorDialog(
                     }
                 }
 
-                // Reading Progress Adjuster
+                // Reading Progress
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -308,7 +299,7 @@ fun BookDetailsAndEditorDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "READING PROGRESS: ${progressValue.roundToInt()}%",
+                            text = "Progress: ${progressValue.roundToInt()}%",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.inkPrimary
                         )
@@ -321,7 +312,7 @@ fun BookDetailsAndEditorDialog(
                                 }
                             )
                             TechnicalBadge(
-                                text = "100% DONE",
+                                text = "100%",
                                 accent = progressValue >= 99.5f,
                                 modifier = Modifier.clickable {
                                     progressValue = 100f
@@ -344,9 +335,8 @@ fun BookDetailsAndEditorDialog(
                     )
                 }
 
-                // Metadata Fields
                 Text(
-                    text = "METADATA CONFIGURATION",
+                    text = "Metadata",
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.accentOrange
                 )
@@ -368,38 +358,37 @@ fun BookDetailsAndEditorDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     IndustrialTextField(
-                        label = "Series Name (Optional)",
+                        label = "Series",
                         value = seriesName,
                         onValueChange = { seriesName = it },
-                        placeholder = "e.g. Dune Chronicles",
-                        modifier = Modifier.weight(0.68f)
+                        placeholder = "Series name",
+                        modifier = Modifier.weight(0.7f)
                     )
                     IndustrialTextField(
-                        label = "Series #",
+                        label = "Book #",
                         value = seriesIndexText,
                         onValueChange = { seriesIndexText = it },
                         placeholder = "1",
-                        modifier = Modifier.weight(0.32f)
+                        modifier = Modifier.weight(0.3f)
                     )
                 }
 
                 IndustrialTextField(
-                    label = "Release Date (YYYY-MM-DD or YYYY)",
+                    label = "Release Date",
                     value = releaseDate,
                     onValueChange = { releaseDate = it },
-                    placeholder = "1965-08-01"
+                    placeholder = "YYYY-MM-DD"
                 )
 
-                // Custom Shelves Selector
                 Text(
-                    text = "CUSTOM SHELVES",
+                    text = "Shelves",
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.accentOrange
                 )
 
                 if (allShelves.isEmpty()) {
                     Text(
-                        text = "No custom shelves created yet. Create one below:",
+                        text = "No shelves yet.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkMuted
                     )
@@ -432,7 +421,7 @@ fun BookDetailsAndEditorDialog(
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
-                                    text = (if (isSelected) "[×] " else "[ ] ") + shelf.name.uppercase(),
+                                    text = shelf.name,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (isSelected) colors.background else colors.inkPrimary
                                 )
@@ -441,21 +430,20 @@ fun BookDetailsAndEditorDialog(
                     }
                 }
 
-                // Inline Quick Create Shelf
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     IndustrialTextField(
-                        label = "Quick Add Shelf",
+                        label = "New Shelf",
                         value = newShelfInput,
                         onValueChange = { newShelfInput = it },
-                        placeholder = "Sci-Fi Favorites",
+                        placeholder = "Shelf name",
                         modifier = Modifier.weight(1f)
                     )
                     IndustrialButton(
-                        text = "+ ADD",
+                        text = "+ Add",
                         onClick = {
                             if (newShelfInput.isNotBlank()) {
                                 onCreateShelfQuick(newShelfInput)
@@ -467,20 +455,19 @@ fun BookDetailsAndEditorDialog(
 
                 DotMatrixDivider()
 
-                // Bottom Action Row: Remove Book vs Save Metadata
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IndustrialButton(
-                        text = "REMOVE BOOK",
+                        text = "Remove",
                         onClick = { onRequestRemove(book) },
                         isDestructive = true
                     )
 
                     IndustrialButton(
-                        text = "SAVE CHANGES",
+                        text = "Save",
                         onClick = {
                             onSaveMetadata(
                                 title,
@@ -502,9 +489,6 @@ fun BookDetailsAndEditorDialog(
 
 /**
  * Confirmation dialog for removing a book from the Library.
- * Provides toggles for:
- * 1. Removing from Librilux DB only vs. also deleting the physical book file from the Library Folder.
- * 2. Keeping reading progress, bookmarks, and highlights for backups and future re-imports.
  */
 @Composable
 fun RemoveBookDialog(
@@ -530,17 +514,11 @@ fun RemoveBookDialog(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TechnicalBadge(text = "WARN // REMOVE", alert = true)
-                    Text(
-                        text = "REMOVE BOOK",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.inkPrimary
-                    )
-                }
+                Text(
+                    text = "Remove Book",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.inkPrimary
+                )
 
                 Text(
                     text = "${book.title} — ${book.author}",
@@ -551,11 +529,11 @@ fun RemoveBookDialog(
                 IndustrialToggleRow(
                     checked = deletePhysicalFile,
                     onCheckedChange = { deletePhysicalFile = it },
-                    title = "Also delete book file from storage folder",
+                    title = "Delete file from storage folder",
                     subtitle = if (deletePhysicalFile) {
-                        "PERMANENT: Deletes '${book.relativePath}' from your Library Directory on disk."
+                        "Deletes '${book.relativePath}' from your device."
                     } else {
-                        "SAFE: Removes book from Librilux database only. File stays in your folder and won't be re-imported on sync unless requested."
+                        "Removes from Librilux only. The file stays in your folder."
                     },
                     isAlert = true
                 )
@@ -563,8 +541,8 @@ fun RemoveBookDialog(
                 IndustrialToggleRow(
                     checked = keepProgressAndNotes,
                     onCheckedChange = { keepProgressAndNotes = it },
-                    title = "Keep reading progress, bookmarks & highlights",
-                    subtitle = "Preserves your ${book.progressPercent.roundToInt()}% progress and annotations for data backups or if you re-import this book later."
+                    title = "Keep reading progress & notes",
+                    subtitle = "Saves your progress and highlights for backups or future re-imports."
                 )
 
                 Row(
@@ -572,11 +550,11 @@ fun RemoveBookDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                 ) {
                     IndustrialButton(
-                        text = "CANCEL",
+                        text = "Cancel",
                         onClick = onDismiss
                     )
                     IndustrialButton(
-                        text = if (deletePhysicalFile) "DELETE FILE & REMOVE" else "REMOVE FROM DB",
+                        text = if (deletePhysicalFile) "Delete File" else "Remove",
                         onClick = {
                             onConfirmRemove(
                                 RemoveBookOptions(
@@ -594,7 +572,7 @@ fun RemoveBookDialog(
 }
 
 /**
- * Dialog for creating, renaming, and deleting Custom Shelves.
+ * Dialog for creating and deleting Custom Shelves.
  */
 @Composable
 fun ShelfManageDialog(
@@ -626,11 +604,11 @@ fun ShelfManageDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "CUSTOM SHELVES",
+                        text = "Shelves",
                         style = MaterialTheme.typography.headlineMedium,
                         color = colors.inkPrimary
                     )
-                    IndustrialButton(text = "DONE", onClick = onDismiss)
+                    IndustrialButton(text = "Done", onClick = onDismiss)
                 }
 
                 DotMatrixDivider()
@@ -641,14 +619,14 @@ fun ShelfManageDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     IndustrialTextField(
-                        label = "Create New Shelf",
+                        label = "New Shelf",
                         value = newShelfName,
                         onValueChange = { newShelfName = it },
-                        placeholder = "e.g. Cyberpunk, To Read, Reference",
+                        placeholder = "Shelf name",
                         modifier = Modifier.weight(1f)
                     )
                     IndustrialButton(
-                        text = "+ CREATE",
+                        text = "+ Create",
                         onClick = {
                             if (newShelfName.isNotBlank()) {
                                 onCreateShelf(newShelfName)
@@ -661,7 +639,7 @@ fun ShelfManageDialog(
 
                 if (shelves.isEmpty()) {
                     Text(
-                        text = "No custom shelves configured. Create a shelf above to organize books and series.",
+                        text = "No custom shelves created yet.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkMuted
                     )
@@ -682,18 +660,18 @@ fun ShelfManageDialog(
                             ) {
                                 Column {
                                     Text(
-                                        text = shelf.name.uppercase(),
+                                        text = shelf.name,
                                         style = MaterialTheme.typography.labelLarge,
                                         color = colors.inkPrimary
                                     )
                                     Text(
-                                        text = "${shelf.bookCount} BOOK(S)",
+                                        text = "${shelf.bookCount} books",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.inkMuted
                                     )
                                 }
                                 IndustrialButton(
-                                    text = "DELETE",
+                                    text = "Delete",
                                     onClick = { onDeleteShelf(shelf.id) },
                                     isDestructive = true
                                 )
@@ -736,19 +714,19 @@ fun AssignSeriesToShelfDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "SHELVE SERIES // ${seriesName.uppercase()}",
+                    text = "Add Series to Shelf",
                     style = MaterialTheme.typography.headlineMedium,
                     color = colors.inkPrimary
                 )
                 Text(
-                    text = "Assign all $bookCount volume(s) in this series to a shelf:",
+                    text = "$seriesName ($bookCount books)",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkMuted
                 )
 
                 shelves.forEach { shelf ->
                     IndustrialButton(
-                        text = "+ ADD ALL TO [${shelf.name.uppercase()}]",
+                        text = "+ ${shelf.name}",
                         onClick = {
                             onAssignToShelf(shelf.id)
                             onDismiss()
@@ -763,14 +741,14 @@ fun AssignSeriesToShelfDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     IndustrialTextField(
-                        label = "Or Create New Shelf",
+                        label = "New Shelf",
                         value = newShelfName,
                         onValueChange = { newShelfName = it },
-                        placeholder = "Series Backlog",
+                        placeholder = "Shelf name",
                         modifier = Modifier.weight(1f)
                     )
                     IndustrialButton(
-                        text = "+ CREATE",
+                        text = "+ Create",
                         onClick = {
                             if (newShelfName.isNotBlank()) {
                                 onCreateShelf(newShelfName)
@@ -782,7 +760,7 @@ fun AssignSeriesToShelfDialog(
                 }
 
                 IndustrialButton(
-                    text = "CLOSE",
+                    text = "Close",
                     onClick = onDismiss,
                     modifier = Modifier.align(Alignment.End)
                 )
@@ -792,11 +770,7 @@ fun AssignSeriesToShelfDialog(
 }
 
 /**
- * Dialog providing all book import & directory sync workflows:
- * - Pick files from device (copied into `<LibraryRoot>/<Author>/<Title>/`)
- * - Sync designated Library Directory (with option to re-include previously ignored files)
- * - Browse OPDS Catalog (Stage 4 entry point)
- * - Select / Change Book Storage Directory
+ * Dialog for importing books and syncing the Library Folder.
  */
 @Composable
 fun ImportAndSyncDialog(
@@ -832,16 +806,15 @@ fun ImportAndSyncDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "IMPORT & SYNC // I/O",
+                        text = "Import & Sync",
                         style = MaterialTheme.typography.headlineMedium,
                         color = colors.inkPrimary
                     )
-                    IndustrialButton(text = "CLOSE", onClick = onDismiss)
+                    IndustrialButton(text = "Close", onClick = onDismiss)
                 }
 
-                DotMatrixDivider(accentEvery = 6)
+                DotMatrixDivider()
 
-                // Storage Folder Info Box
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -851,15 +824,15 @@ fun ImportAndSyncDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "BOOK STORAGE DIRECTORY (ZERO APP-PRIVATE STORAGE)",
+                        text = "Library Folder",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.accentOrange
                     )
                     Text(
                         text = if (hasLibraryFolder) {
-                            "URI: $libraryTreeUri"
+                            libraryTreeUri ?: ""
                         } else {
-                            "NOT CONFIGURED — Select a folder on your device where Librilux will store and sync your books."
+                            "No folder selected."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkPrimary,
@@ -867,7 +840,7 @@ fun ImportAndSyncDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                     IndustrialButton(
-                        text = if (hasLibraryFolder) "CHANGE LIBRARY STORAGE FOLDER" else "SELECT LIBRARY STORAGE FOLDER",
+                        text = if (hasLibraryFolder) "Change Folder" else "Select Folder",
                         onClick = {
                             onDismiss()
                             onSelectLibraryFolder()
@@ -877,19 +850,18 @@ fun ImportAndSyncDialog(
                     )
                 }
 
-                // Sync Folder Section
                 if (hasLibraryFolder) {
                     if (ignoredFilesCount > 0) {
                         IndustrialToggleRow(
                             checked = includeIgnored,
                             onCheckedChange = { includeIgnored = it },
                             title = "Re-import $ignoredFilesCount previously removed file(s)",
-                            subtitle = "Include files you previously removed from the database without deleting from disk."
+                            subtitle = "Include files you previously removed from the library."
                         )
                     }
 
                     IndustrialButton(
-                        text = "SYNC LIBRARY FOLDER NOW",
+                        text = "Sync Folder",
                         onClick = {
                             onDismiss()
                             onSyncFolder(includeIgnored)
@@ -899,7 +871,7 @@ fun ImportAndSyncDialog(
                     )
 
                     IndustrialButton(
-                        text = "IMPORT BOOK FILE(S) FROM DEVICE → COPY TO FOLDER",
+                        text = "Import Files from Device",
                         onClick = {
                             onDismiss()
                             onPickExternalBookFiles()
@@ -908,9 +880,8 @@ fun ImportAndSyncDialog(
                     )
                 }
 
-                // OPDS Catalog Entry Point
                 IndustrialButton(
-                    text = "BROWSE OPDS CATALOG (CALIBRE-WEB / OPDS)",
+                    text = "OPDS Catalog",
                     onClick = {
                         onDismiss()
                         onOpenOpdsCatalog()
@@ -929,4 +900,3 @@ private fun formatFileSize(bytes: Long): String {
     val mb = kb / 1024.0
     return "%.1f MB".format(mb)
 }
-

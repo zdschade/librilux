@@ -188,11 +188,16 @@ object MobiAzwMetadataParser {
             ?: fullTitle?.takeIf { it.isNotBlank() }
             ?: pdbTitle.ifEmpty { fallbackTitle }
 
+        val titleSeries = SeriesHeuristics.extractFromTitle(resolvedTitle)
+        val finalSeriesName = seriesName?.takeIf { it.isNotBlank() } ?: titleSeries.seriesName
+        val finalSeriesIndex = seriesIndex ?: titleSeries.seriesIndex
+            ?: if (!finalSeriesName.isNullOrBlank()) SeriesHeuristics.extractBookNumberOnly(resolvedTitle) else null
+
         return ExtractedBookMetadata(
             title = resolvedTitle,
             author = author ?: fallbackAuthor,
-            seriesName = seriesName,
-            seriesIndex = seriesIndex,
+            seriesName = finalSeriesName,
+            seriesIndex = finalSeriesIndex,
             releaseDate = releaseDate,
             description = description,
             coverBytes = coverBytes,

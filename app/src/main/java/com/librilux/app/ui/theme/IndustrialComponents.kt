@@ -92,26 +92,19 @@ fun LogoPlaceholder(
             }
         }
 
-        Column {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = "LIBRILUX",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = colors.inkPrimary
-                )
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .background(colors.accentRed, RoundedCornerShape(1.dp))
-                )
-            }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
             Text(
-                text = "SYS // E-READER.01",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkMuted
+                text = "LIBRILUX",
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.inkPrimary
+            )
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .background(colors.accentRed, RoundedCornerShape(1.dp))
             )
         }
     }

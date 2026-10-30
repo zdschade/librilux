@@ -29,8 +29,6 @@ import kotlin.math.roundToInt
 
 /**
  * Stage 2 Placeholder: Reader Screen.
- * Allows testing book launch from the Library and updating reading progress so "Sort by Last Read"
- * and reading completion states can be verified during Stage 1 testing.
  */
 @Composable
 fun ReaderStagePlaceholderScreen(
@@ -54,8 +52,8 @@ fun ReaderStagePlaceholderScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IndustrialButton(text = "← LIBRARY", onClick = onBackToLibrary)
-            TechnicalBadge(text = "STAGE 2 // READER PREVIEW", accent = true)
+            IndustrialButton(text = "← Library", onClick = onBackToLibrary)
+            TechnicalBadge(text = "Stage 2", accent = true)
         }
 
         Column(
@@ -79,20 +77,15 @@ fun ReaderStagePlaceholderScreen(
                 color = colors.inkPrimary
             )
             Text(
-                text = "BY ${book.author.uppercase()}",
+                text = book.author,
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.inkMuted
             )
 
-            DotMatrixDivider(accentEvery = 6)
+            DotMatrixDivider()
 
             Text(
-                text = "STAGE 2 (READER) GROUNDWORK READY",
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.accentOrange
-            )
-            Text(
-                text = "Full reflowable & PDF rendering, font/size/spacing controls, paged vs. infinite scroll, chapters, bookmarks, text search, highlighting, and seamless next-in-series prompts will be implemented in Stage 2.",
+                text = "Reader will be implemented in Stage 2.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.inkPrimary
             )
@@ -100,7 +93,7 @@ fun ReaderStagePlaceholderScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "TEST PROGRESS SIMULATION (CURRENT: ${book.progressPercent.roundToInt()}%)",
+                text = "Progress (${book.progressPercent.roundToInt()}%)",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.inkMuted
             )
@@ -111,17 +104,17 @@ fun ReaderStagePlaceholderScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 IndustrialButton(
-                    text = "SET 25%",
+                    text = "25%",
                     onClick = { onUpdateProgress(25f) },
                     modifier = Modifier.weight(1f)
                 )
                 IndustrialButton(
-                    text = "SET 50%",
+                    text = "50%",
                     onClick = { onUpdateProgress(50f) },
                     modifier = Modifier.weight(1f)
                 )
                 IndustrialButton(
-                    text = "MARK 100%",
+                    text = "100%",
                     onClick = { onUpdateProgress(100f) },
                     isPrimary = true,
                     modifier = Modifier.weight(1f)
@@ -132,7 +125,7 @@ fun ReaderStagePlaceholderScreen(
 }
 
 /**
- * Stage 3 Placeholder: Whole-App Settings & Data Backup Screen.
+ * Stage 3 Placeholder: Settings & Data Backup Screen.
  */
 @Composable
 fun SettingsStagePlaceholderScreen(
@@ -157,8 +150,8 @@ fun SettingsStagePlaceholderScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IndustrialButton(text = "← LIBRARY", onClick = onBackToLibrary)
-            TechnicalBadge(text = "STAGE 3 // SETTINGS & BACKUP", accent = true)
+            IndustrialButton(text = "← Library", onClick = onBackToLibrary)
+            TechnicalBadge(text = "Stage 3", accent = true)
         }
 
         Column(
@@ -170,7 +163,7 @@ fun SettingsStagePlaceholderScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "SYSTEM CONFIGURATION",
+                text = "Settings",
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.inkPrimary
             )
@@ -183,30 +176,30 @@ fun SettingsStagePlaceholderScreen(
             ) {
                 Column {
                     Text(
-                        text = "DISPLAY THEME",
+                        text = "Theme",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.inkPrimary
                     )
                     Text(
-                        text = if (isDarkMode) "DARK MODE (PITCH BLACK #0A0A0A)" else "LIGHT MODE (WARM PAPER #F4F2EE)",
+                        text = if (isDarkMode) "Dark" else "Light",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted
                     )
                 }
                 IndustrialButton(
-                    text = if (isDarkMode) "SWITCH TO LIGHT" else "SWITCH TO DARK",
+                    text = if (isDarkMode) "Light Mode" else "Dark Mode",
                     onClick = onToggleDarkMode
                 )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "LIBRARY STORAGE DIRECTORY",
+                    text = "Library Folder",
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.inkPrimary
                 )
                 Text(
-                    text = libraryTreeUri ?: "Not configured",
+                    text = libraryTreeUri ?: "Not set",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted
                 )
@@ -215,14 +208,9 @@ fun SettingsStagePlaceholderScreen(
             DotMatrixDivider()
 
             Text(
-                text = "PLANNED FOR STAGE 3 & STAGE 4:",
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.accentOrange
-            )
-            Text(
-                text = "• Export & Import reading data (.librilux.json with titles, progress, shelves, bookmarks, highlights)\n• Scheduled automatic backups to a chosen directory\n• OPDS, ShelfMark, StoryGraph & Goodreads configuration",
+                text = "Data export/import and scheduled backups will be added in Stage 3.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = colors.inkPrimary
+                color = colors.inkMuted
             )
         }
     }
@@ -251,8 +239,8 @@ fun OpdsStagePlaceholderScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IndustrialButton(text = "← LIBRARY", onClick = onBackToLibrary)
-            TechnicalBadge(text = "STAGE 4 // OPDS & INTEGRATIONS", accent = true)
+            IndustrialButton(text = "← Library", onClick = onBackToLibrary)
+            TechnicalBadge(text = "Stage 4", accent = true)
         }
 
         Column(
@@ -264,17 +252,16 @@ fun OpdsStagePlaceholderScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "OPDS CATALOG // CALIBRE-WEB",
+                text = "OPDS Catalog",
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.inkPrimary
             )
             DotMatrixDivider()
             Text(
-                text = "In Stage 4, you will be able to connect your Calibre-Web or standard OPDS 1.2/2.0 server, search and browse feeds, and download books directly into <LibraryRoot>/<Author>/<Title>/ in your designated storage directory.",
+                text = "OPDS catalog browsing and downloading will be implemented in Stage 4.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.inkPrimary
             )
         }
     }
 }
-

@@ -3,6 +3,7 @@ package com.librilux.app
 import com.librilux.app.data.parser.BookMetadataParser
 import com.librilux.app.data.parser.EpubMetadataParser
 import com.librilux.app.data.parser.MobiAzwMetadataParser
+import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.data.parser.TextHtmlMetadataParser
 import com.librilux.app.domain.LibraryOrganizer
 import com.librilux.app.domain.model.BookFormat
@@ -255,6 +256,52 @@ class Stage1LibraryTest {
         val shelfFiltered = LibraryOrganizer.filterBooks(books, selectedShelfId = 1L, searchQuery = "")
         assertEquals(2, shelfFiltered.size)
         assertTrue(shelfFiltered.all { it.seriesName == "Dune Chronicles" })
+    }
+
+    @Test
+    fun `SeriesHeuristics and fuzzy enrichment group The Beginning After the End books`() {
+        val book8 = SeriesHeuristics.extractFromTitle("Ascension: The Beginning After the End (Book 8)")
+        assertEquals("The Beginning After the End", book8.seriesName)
+        assertEquals(8.0, book8.seriesIndex ?: 0.0, 0.001)
+
+        val book12 = SeriesHeuristics.extractFromTitle("Apotheosis: The Beginning After the End, Book 12")
+        assertEquals("The Beginning After the End", book12.seriesName)
+        assertEquals(12.0, book12.seriesIndex ?: 0.0, 0.001)
+
+        val rawBooks = listOf(
+            sampleBook(
+                id = 10,
+                title = "Ascension: The Beginning After the End (Book 8)",
+                author = "TurtleMe",
+                series = "The Beginning After the End",
+                seriesIdx = 8.0,
+                releaseDate = "2021",
+                lastReadAt = null,
+                shelves = emptyList()
+            ),
+            sampleBook(
+                id = 11,
+                title = "Apotheosis: The Beginning After the End, Book 12",
+                author = "TurtleMe",
+                series = null, // Simulates missing OPF series tag
+                seriesIdx = null,
+                releaseDate = "2025",
+                lastReadAt = null,
+                shelves = emptyList()
+            )
+        )
+
+        val enriched = LibraryOrganizer.enrichBooksWithFuzzySeries(rawBooks)
+        val grouped = LibraryOrganizer.buildSeriesGroupsAndStandalones(
+            filteredBooks = enriched,
+            sortField = SortField.TITLE,
+            sortOrder = SortOrder.ASC
+        )
+
+        assertEquals(1, grouped.seriesGroups.size)
+        assertEquals("The Beginning After the End", grouped.seriesGroups.first().seriesName)
+        assertEquals(listOf(10L, 11L), grouped.seriesGroups.first().books.map { it.id })
+        assertEquals(12.0, grouped.seriesGroups.first().books[1].seriesIndex ?: 0.0, 0.001)
     }
 
     private fun sampleBook(

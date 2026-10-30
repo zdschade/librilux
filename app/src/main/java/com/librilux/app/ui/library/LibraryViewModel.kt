@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.librilux.app.data.local.AppPreferences
 import com.librilux.app.data.local.LibriluxDatabase
 import com.librilux.app.data.local.entity.ShelfEntity
+import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.data.storage.LibraryStorageManager
 import com.librilux.app.domain.LibraryOrganizer
 import com.librilux.app.domain.model.BookItem
@@ -71,6 +72,22 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val _syncStatusMessage = MutableStateFlow<String?>(null)
     private val _statusBannerMessage = MutableStateFlow<String?>(null)
 
+    init {
+        // Automatically repair any books that had shared cover.jpg URIs or missing series tags
+        viewModelScope.launch {
+            val uriStr = preferences.libraryTreeUri.value ?: return@launch
+            val existing = bookDao.getAllBooksOnce()
+            val needsRepair = existing.any {
+                it.coverUri?.lowercase()?.endsWith("cover.jpg") == true ||
+                    it.coverUri?.lowercase()?.endsWith("%2fcover.jpg") == true ||
+                    (it.seriesName.isNullOrBlank() && SeriesHeuristics.extractFromTitle(it.title).seriesName != null)
+            }
+            if (needsRepair) {
+                syncLibraryDirectory(includePreviouslyIgnored = false)
+            }
+        }
+    }
+
     private data class FilterSortState(
         val searchQuery: String,
         val selectedShelfId: Long?,
@@ -133,9 +150,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             PrefAndSyncBundle(treeUri, isDark, viewMode, syncBundle)
         }
     ) { rawBooksWithShelves, rawShelves, filterSort, seriesDrill, prefBundle ->
-        val allBooks = rawBooksWithShelves.map { it.toDomain() }
+        val allBooks = LibraryOrganizer.enrichBooksWithFuzzySeries(
+            rawBooksWithShelves.map { it.toDomain() }
+        )
 
-        // Calculate book count per shelf
         val shelves = rawShelves.map { entity ->
             val count = allBooks.count { book -> book.shelves.any { s -> s.id == entity.id } }
             Shelf(id = entity.id, name = entity.name, bookCount = count, createdAt = entity.createdAt)
@@ -163,10 +181,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             sortOrder = filterSort.sortOrder
         )
 
-        // Active series drill-down books
         val activeSeriesBooks = if (!seriesDrill.activeSeriesName.isNullOrBlank()) {
             val matching = allBooks.filter {
-                it.seriesName?.trim().equals(seriesDrill.activeSeriesName.trim(), ignoreCase = true)
+                !it.seriesName.isNullOrBlank() &&
+                    SeriesHeuristics.areSeriesNamesFuzzyMatch(it.seriesName, seriesDrill.activeSeriesName)
             }
             LibraryOrganizer.sortBooks(
                 books = matching,
@@ -233,7 +251,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             preferences.setSortOrder(preferences.sortOrder.value.toggle())
         } else {
             preferences.setSortField(field)
-            // Default LAST_READ and RELEASE_DATE to DESC so newest/most recent appear first
             val defaultOrder = if (field == SortField.LAST_READ || field == SortField.RELEASE_DATE) {
                 SortOrder.DESC
             } else {
@@ -287,10 +304,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _statusBannerMessage.value = null
     }
 
-    /**
-     * Called when the user selects a Book Storage Directory via Android SAF `ACTION_OPEN_DOCUMENT_TREE`.
-     * Persists read/write permissions and immediately syncs the directory.
-     */
     fun onLibraryDirectorySelected(treeUri: Uri) {
         val app = getApplication<Application>()
         runCatching {
@@ -301,20 +314,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         syncLibraryDirectory(includePreviouslyIgnored = false)
     }
 
-    /**
-     * Triggers a recursive scan & metadata sync of the user's configured Library Directory.
-     */
     fun syncLibraryDirectory(includePreviouslyIgnored: Boolean = false) {
         val uriStr = preferences.libraryTreeUri.value
         if (uriStr.isNullOrBlank()) {
-            _statusBannerMessage.value = "Select a Book Storage Directory first to sync your library."
+            _statusBannerMessage.value = "Select a library folder first."
             return
         }
         if (_isSyncing.value) return
 
         viewModelScope.launch {
             _isSyncing.value = true
-            _syncStatusMessage.value = "Initializing folder sync..."
+            _syncStatusMessage.value = "Syncing library folder..."
             runCatching {
                 val result = storageManager.syncLibraryFolder(
                     treeUri = Uri.parse(uriStr),
@@ -322,29 +332,25 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     onProgress = { msg -> _syncStatusMessage.value = msg }
                 )
                 val summary = buildString {
-                    append("SYNC COMPLETE: ${result.scannedFiles} scanned, +${result.newlyAdded} added")
-                    if (result.skippedIgnored > 0) {
-                        append(" (${result.skippedIgnored} ignored)")
-                    }
+                    append("Synced ${result.scannedFiles} files (${result.newlyAdded} added")
+                    if (result.updated > 0) append(", ${result.updated} updated")
+                    if (result.skippedIgnored > 0) append(", ${result.skippedIgnored} ignored")
+                    append(")")
                 }
                 _statusBannerMessage.value = summary
             }.onFailure { err ->
-                _statusBannerMessage.value = "SYNC ERROR: ${err.message ?: "Unable to read storage folder"}"
+                _statusBannerMessage.value = "Sync error: ${err.message ?: "Unable to read folder"}"
             }
             _syncStatusMessage.value = null
             _isSyncing.value = false
         }
     }
 
-    /**
-     * Copies one or more external book files into `<LibraryRoot>/<Author>/<Title>/` inside the
-     * user's configured Library Directory and indexes them in Room.
-     */
     fun importExternalBookFiles(uris: List<Uri>) {
         if (uris.isEmpty()) return
         val libraryUriStr = preferences.libraryTreeUri.value
         if (libraryUriStr.isNullOrBlank()) {
-            _statusBannerMessage.value = "Please set your Book Storage Directory before importing books."
+            _statusBannerMessage.value = "Please select a library folder before importing books."
             return
         }
 
@@ -356,7 +362,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             var lastError: String? = null
 
             for ((idx, sourceUri) in uris.withIndex()) {
-                _syncStatusMessage.value = "Importing [${idx + 1}/${uris.size}] into library folder..."
+                _syncStatusMessage.value = "Importing ${idx + 1}/${uris.size}..."
                 val res = storageManager.copyImportBookToLibrary(
                     libraryTreeUri = libraryTreeUri,
                     sourceUri = sourceUri
@@ -370,27 +376,24 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             }
 
             _statusBannerMessage.value = if (failedCount == 0) {
-                "IMPORTED $importedCount BOOK(S) TO LIBRARY FOLDER"
+                "Imported $importedCount book(s)"
             } else {
-                "IMPORTED $importedCount, FAILED $failedCount (${lastError ?: "Unknown error"})"
+                "Imported $importedCount, failed $failedCount (${lastError ?: "Unknown error"})"
             }
             _syncStatusMessage.value = null
             _isSyncing.value = false
         }
     }
 
-    /**
-     * Creates a new custom shelf.
-     */
     fun createShelf(name: String) {
         val clean = name.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
             val id = shelfDao.insertShelf(ShelfEntity(name = clean))
             if (id > 0) {
-                _statusBannerMessage.value = "SHELF CREATED: ${clean.uppercase()}"
+                _statusBannerMessage.value = "Created shelf: $clean"
             } else {
-                _statusBannerMessage.value = "SHELF '${clean.uppercase()}' ALREADY EXISTS"
+                _statusBannerMessage.value = "Shelf '$clean' already exists"
             }
         }
     }
@@ -409,24 +412,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 _selectedShelfId.value = null
             }
             shelfDao.deleteShelf(shelfId)
-            _statusBannerMessage.value = "SHELF REMOVED"
+            _statusBannerMessage.value = "Shelf deleted"
         }
     }
 
-    /**
-     * Assigns an entire Series (all books currently in that series) to a custom Shelf.
-     */
     fun assignSeriesToShelf(seriesBooks: List<BookItem>, shelfId: Long) {
         viewModelScope.launch {
             shelfDao.assignBooksToShelf(seriesBooks.map { it.id }, shelfId)
-            _statusBannerMessage.value = "ADDED SERIES (${seriesBooks.size} BOOKS) TO SHELF"
+            _statusBannerMessage.value = "Added ${seriesBooks.size} books to shelf"
         }
     }
 
-    /**
-     * Updates book metadata (Title, Author, Series Name, Series Index, Release Date) and
-     * custom shelf assignments.
-     */
     fun saveBookMetadataAndShelves(
         bookId: Long,
         title: String,
@@ -446,14 +442,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 releaseDate = releaseDate?.trim()?.takeIf { it.isNotEmpty() }
             )
             shelfDao.setShelvesForBook(bookId, shelfIds)
-            _statusBannerMessage.value = "METADATA UPDATED"
+            _statusBannerMessage.value = "Metadata saved"
         }
     }
 
-    /**
-     * Updates reading progress for a book (also used by Stage 2 Reader and quick progress
-     * toggles in the Book Details sheet).
-     */
     fun updateBookProgress(book: BookItem, newProgressPercent: Float) {
         val clamped = newProgressPercent.coerceIn(0f, 100f)
         val finished = clamped >= 99.5f
@@ -469,18 +461,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /**
-     * Removes a book from the Library with user-selected [RemoveBookOptions].
-     */
     fun removeBook(book: BookItem, options: RemoveBookOptions) {
         viewModelScope.launch {
             storageManager.removeBook(book, options)
             _statusBannerMessage.value = if (options.deleteFileFromStorage) {
-                "DELETED '${book.title.uppercase()}' FROM LIBRARY & STORAGE"
+                "Deleted '${book.title}' from library and storage"
             } else {
-                "REMOVED '${book.title.uppercase()}' FROM DATABASE (FILE KEPT)"
+                "Removed '${book.title}' from library"
             }
         }
     }
 }
-

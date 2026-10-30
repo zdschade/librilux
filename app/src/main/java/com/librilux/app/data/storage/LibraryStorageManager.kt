@@ -10,6 +10,7 @@ import com.librilux.app.data.local.entity.ArchivedProgressEntity
 import com.librilux.app.data.local.entity.BookEntity
 import com.librilux.app.data.local.entity.IgnoredFileEntity
 import com.librilux.app.data.parser.BookMetadataParser
+import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.domain.model.BookFormat
 import com.librilux.app.domain.model.BookItem
 import com.librilux.app.domain.model.RemoveBookOptions
@@ -24,8 +25,8 @@ import java.security.MessageDigest
  * Architectural Invariant:
  * - Books and covers are NEVER stored in app-private storage (`filesDir` / `cacheDir`).
  * - Syncing scans the user's chosen directory recursively.
- * - Importing external files or OPDS downloads copies them into `<LibraryRoot>/<Author>/<Title>/`
- *   and stores `cover.jpg` alongside the book.
+ * - Extracted cover images are stored uniquely per book in `<LibraryRoot>/.covers/<fileHash>.jpg`
+ *   so multiple books in the same folder never overwrite or share cover art.
  */
 class LibraryStorageManager(
     private val context: Context,
@@ -42,7 +43,8 @@ class LibraryStorageManager(
 
     /**
      * Recursively scans the user-selected SAF directory (`treeUri`) and syncs all discovered
-     * books with the Room database.
+     * books with the Room database. Also repairs any existing books that had shared `cover.jpg`
+     * URIs or missing series metadata.
      */
     suspend fun syncLibraryFolder(
         treeUri: Uri,
@@ -60,7 +62,7 @@ class LibraryStorageManager(
         val existingBooksByUri = bookDao.getAllBooksOnce().associateBy { it.fileUri }
 
         val discoveredFiles = mutableListOf<DiscoveredFile>()
-        onProgress("Scanning library directory...")
+        onProgress("Scanning library folder...")
         collectBookFilesRecursively(
             rootDoc = rootDoc,
             currentDir = rootDoc,
@@ -79,19 +81,58 @@ class LibraryStorageManager(
                 continue
             }
 
-            onProgress("Indexing [${index + 1}/${discoveredFiles.size}] ${discovered.fileName}")
+            onProgress("Indexing ${index + 1}/${discoveredFiles.size}: ${discovered.fileName}")
 
             val existing = existingBooksByUri[uriStr]
             if (existing != null) {
-                // Verify if cover needs linking or size changed
-                if (existing.coverUri == null && discovered.siblingCoverDoc != null) {
-                    bookDao.updateBook(existing.copy(coverUri = discovered.siblingCoverDoc.uri.toString()))
+                // Check if existing book needs series heuristic repair or had a shared cover.jpg collision
+                val hasSharedCoverCollision = existing.coverUri == null ||
+                    existing.coverUri.lowercase().endsWith("cover.jpg") ||
+                    existing.coverUri.lowercase().endsWith("cover.jpeg") ||
+                    existing.coverUri.lowercase().endsWith("cover.png") ||
+                    existing.coverUri.lowercase().endsWith("%2fcover.jpg")
+
+                val titleSeries = SeriesHeuristics.extractFromTitle(existing.title)
+                val needsSeriesRepair = existing.seriesName.isNullOrBlank() && !titleSeries.seriesName.isNullOrBlank()
+
+                if (hasSharedCoverCollision || needsSeriesRepair) {
+                    val metadata = BookMetadataParser.parseFromUri(
+                        contentResolver = context.contentResolver,
+                        uri = discovered.document.uri,
+                        format = discovered.format,
+                        fileName = discovered.fileName,
+                        relativePath = discovered.relativePath
+                    )
+                    val newCoverUri = when {
+                        metadata.coverBytes != null -> saveUniqueCover(
+                            rootDoc = rootDoc,
+                            fileHash = existing.fileHash,
+                            coverBytes = metadata.coverBytes
+                        )
+                        discovered.soleBookSiblingCoverDoc != null -> discovered.soleBookSiblingCoverDoc.uri.toString()
+                        else -> existing.coverUri
+                    }
+                    val updatedSeriesName = existing.seriesName?.takeIf { it.isNotBlank() }
+                        ?: metadata.seriesName
+                        ?: titleSeries.seriesName
+                    val updatedSeriesIndex = existing.seriesIndex
+                        ?: metadata.seriesIndex
+                        ?: titleSeries.seriesIndex
+
+                    bookDao.updateBook(
+                        existing.copy(
+                            coverUri = newCoverUri,
+                            seriesName = updatedSeriesName,
+                            seriesIndex = updatedSeriesIndex
+                        )
+                    )
+                    CoverBitmapCache.clear()
                     updatedCount++
                 }
                 continue
             }
 
-            // Parse metadata & cover from the discovered book
+            // Parse metadata & cover from the newly discovered book
             val metadata = BookMetadataParser.parseFromUri(
                 contentResolver = context.contentResolver,
                 uri = discovered.document.uri,
@@ -103,18 +144,16 @@ class LibraryStorageManager(
             val fileHash = computeSha256(discovered.document.uri)
             val fileSize = discovered.document.length()
 
-            // Determine cover URI: reuse sibling cover.jpg if present, otherwise write coverBytes
+            // Always prioritize the book's own embedded cover saved to a unique hash-based file
             val coverUriStr = when {
-                discovered.siblingCoverDoc != null -> discovered.siblingCoverDoc.uri.toString()
                 metadata.coverBytes != null -> {
-                    saveCoverInLibraryDirectory(
+                    saveUniqueCover(
                         rootDoc = rootDoc,
-                        parentDir = discovered.parentDir,
-                        isRootLevel = discovered.parentDir.uri == rootDoc.uri,
                         fileHash = fileHash,
                         coverBytes = metadata.coverBytes
                     )
                 }
+                discovered.soleBookSiblingCoverDoc != null -> discovered.soleBookSiblingCoverDoc.uri.toString()
                 else -> null
             }
 
@@ -158,7 +197,7 @@ class LibraryStorageManager(
     /**
      * Imports an external book file (picked via `ACTION_OPEN_DOCUMENT` or downloaded via OPDS)
      * by copying it into `<LibraryRoot>/<Author>/<Title>/<Filename>` inside the user's designated
-     * Library Directory, saving `cover.jpg` alongside it, and indexing it in Room.
+     * Library Directory, saving its unique cover in `<LibraryRoot>/.covers/`, and indexing it in Room.
      */
     suspend fun copyImportBookToLibrary(
         libraryTreeUri: Uri,
@@ -167,13 +206,12 @@ class LibraryStorageManager(
     ): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             val rootDoc = DocumentFile.fromTreeUri(context, libraryTreeUri)
-                ?: error("Library storage directory is not accessible. Please re-select your Library Folder.")
+                ?: error("Library folder is not accessible. Please re-select your Library Folder.")
 
             val rawFileName = overrideFileName ?: queryDisplayName(sourceUri) ?: "imported_book.epub"
             val format = BookFormat.fromFileName(rawFileName)
-                ?: error("Unsupported file format for '$rawFileName'. Supported: EPUB, MOBI, AZW, AZW3, PDF, TXT, HTML.")
+                ?: error("Unsupported file format for '$rawFileName'.")
 
-            // 1. Parse metadata from source URI first so we know Author and Title for folder creation
             val metadata = BookMetadataParser.parseFromUri(
                 contentResolver = context.contentResolver,
                 uri = sourceUri,
@@ -188,17 +226,15 @@ class LibraryStorageManager(
             })
             val cleanFileName = sanitizeFileName(rawFileName, format.extension)
 
-            // 2. Ensure <LibraryRoot>/<Author>/<Title> directory exists
             val authorDir = findOrCreateDirectory(rootDoc, authorFolderName)
-                ?: error("Failed to create author folder '$authorFolderName' in library directory.")
+                ?: error("Failed to create author folder '$authorFolderName'.")
             val bookDir = findOrCreateDirectory(authorDir, titleFolderName)
-                ?: error("Failed to create book folder '$titleFolderName' in library directory.")
+                ?: error("Failed to create book folder '$titleFolderName'.")
 
-            // 3. Copy the book file into <LibraryRoot>/<Author>/<Title>/<cleanFileName>
             bookDir.findFile(cleanFileName)?.delete()
             val mimeType = format.mimeTypes.firstOrNull() ?: "application/octet-stream"
             val destDoc = bookDir.createFile(mimeType, cleanFileName)
-                ?: error("Failed to create destination file '$cleanFileName' in library folder.")
+                ?: error("Failed to create destination file '$cleanFileName'.")
 
             context.contentResolver.openInputStream(sourceUri)?.use { input ->
                 context.contentResolver.openOutputStream(destDoc.uri, "w")?.use { output ->
@@ -209,12 +245,9 @@ class LibraryStorageManager(
             val fileHash = computeSha256(destDoc.uri)
             val fileSize = destDoc.length()
 
-            // 4. Write cover.jpg inside <LibraryRoot>/<Author>/<Title>/cover.jpg if coverBytes exist
             val coverUriStr = metadata.coverBytes?.let { bytes ->
-                saveCoverInLibraryDirectory(
+                saveUniqueCover(
                     rootDoc = rootDoc,
-                    parentDir = bookDir,
-                    isRootLevel = false,
                     fileHash = fileHash,
                     coverBytes = bytes
                 )
@@ -223,7 +256,6 @@ class LibraryStorageManager(
             val relativePath = "$authorFolderName/$titleFolderName/$cleanFileName"
             val destUriStr = destDoc.uri.toString()
 
-            // Remove from ignored list if previously ignored
             bookDao.removeIgnoredFile(destUriStr)
 
             val normKey = normalizeTitleAuthor(metadata.title, metadata.author)
@@ -257,13 +289,6 @@ class LibraryStorageManager(
         }
     }
 
-    /**
-     * Removes a book from Librilux according to [RemoveBookOptions]:
-     * 1. Optionally preserves reading progress, bookmarks, and highlights for future backups/re-imports.
-     * 2. Either removes from the database only (adding the file URI to `ignored_files` so folder sync
-     *    does not re-import it automatically) OR also deletes the physical book file from the
-     *    user's Library Directory.
-     */
     suspend fun removeBook(
         book: BookItem,
         options: RemoveBookOptions
@@ -300,7 +325,6 @@ class LibraryStorageManager(
             }
             bookDao.removeIgnoredFile(book.fileUri)
         } else {
-            // Keep physical file on disk, mark as ignored so automatic folder sync skips it
             bookDao.insertIgnoredFile(
                 IgnoredFileEntity(
                     fileUri = book.fileUri,
@@ -319,14 +343,23 @@ class LibraryStorageManager(
         outList: MutableList<DiscoveredFile>
     ) {
         val children = currentDir.listFiles()
-        // Check if currentDir has a cover.jpg / cover.png sibling
-        val siblingCover = children.firstOrNull { child ->
-            child.isFile && child.name?.lowercase() in listOf("cover.jpg", "cover.jpeg", "cover.png")
+
+        val bookFilesInCurrentDir = children.filter { child ->
+            child.isFile && child.name?.let { !it.startsWith(".") && BookFormat.fromFileName(it) != null } == true
+        }
+
+        // Only allow a folder's cover.jpg as fallback if there is strictly 1 book in this subfolder
+        val soleBookSiblingCover = if (currentDir.uri != rootDoc.uri && bookFilesInCurrentDir.size == 1) {
+            children.firstOrNull { child ->
+                child.isFile && child.name?.lowercase() in listOf("cover.jpg", "cover.jpeg", "cover.png")
+            }
+        } else {
+            null
         }
 
         for (child in children) {
             val name = child.name ?: continue
-            if (name.startsWith(".")) continue // Skip .covers, .trash, hidden files
+            if (name.startsWith(".")) continue
 
             val relPath = if (relativePrefix.isEmpty()) name else "$relativePrefix/$name"
             if (child.isDirectory) {
@@ -341,7 +374,7 @@ class LibraryStorageManager(
                             fileName = name,
                             relativePath = relPath,
                             format = format,
-                            siblingCoverDoc = if (currentDir.uri != rootDoc.uri) siblingCover else null
+                            soleBookSiblingCoverDoc = soleBookSiblingCover
                         )
                     )
                 }
@@ -349,23 +382,20 @@ class LibraryStorageManager(
         }
     }
 
-    private fun saveCoverInLibraryDirectory(
+    /**
+     * Saves the book's cover image to `<LibraryRoot>/.covers/<fileHash>.jpg` so every book
+     * has its own collision-free cover file inside the user's Library Directory.
+     */
+    private fun saveUniqueCover(
         rootDoc: DocumentFile,
-        parentDir: DocumentFile,
-        isRootLevel: Boolean,
         fileHash: String,
         coverBytes: ByteArray
     ): String? {
         return runCatching {
-            val targetDoc = if (!isRootLevel) {
-                parentDir.findFile("cover.jpg")?.delete()
-                parentDir.createFile("image/jpeg", "cover.jpg")
-            } else {
-                val coversDir = findOrCreateDirectory(rootDoc, ".covers") ?: return null
-                val fileName = "${fileHash.take(16)}.jpg"
-                coversDir.findFile(fileName)?.delete()
-                coversDir.createFile("image/jpeg", fileName)
-            } ?: return null
+            val coversDir = findOrCreateDirectory(rootDoc, ".covers") ?: return null
+            val fileName = "${fileHash.take(24)}.jpg"
+            coversDir.findFile(fileName)?.delete()
+            val targetDoc = coversDir.createFile("image/jpeg", fileName) ?: return null
 
             context.contentResolver.openOutputStream(targetDoc.uri, "w")?.use { out ->
                 out.write(coverBytes)
@@ -404,7 +434,7 @@ class LibraryStorageManager(
             context.contentResolver.openInputStream(uri)?.use { stream: InputStream ->
                 val buffer = ByteArray(16 * 1024)
                 var totalRead = 0L
-                val maxHashBytes = 4L * 1024L * 1024L // Hash first 4MB for fast sync on large PDFs
+                val maxHashBytes = 4L * 1024L * 1024L
                 while (totalRead < maxHashBytes) {
                     val read = stream.read(buffer)
                     if (read <= 0) break
@@ -444,7 +474,6 @@ class LibraryStorageManager(
         val fileName: String,
         val relativePath: String,
         val format: BookFormat,
-        val siblingCoverDoc: DocumentFile?
+        val soleBookSiblingCoverDoc: DocumentFile?
     )
 }
-

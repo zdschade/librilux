@@ -238,3 +238,4 @@ object SeriesHeuristics {
         return (2.0 * intersection) / ((s1.length - 1) + (s2.length - 1))
     }
 }
+

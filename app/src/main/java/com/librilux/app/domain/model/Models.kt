@@ -45,8 +45,8 @@ enum class SortField(val label: String, val shortCode: String) {
 }
 
 enum class SortOrder(val symbol: String) {
-    ASC("ASC ↑"),
-    DESC("DSC ↓");
+    ASC("↑"),
+    DESC("↓");
 
     fun toggle(): SortOrder = if (this == ASC) DESC else ASC
 }

@@ -12,9 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -37,7 +35,6 @@ import kotlin.math.roundToInt
 /**
  * Grid card for an individual [BookItem] with exposed 1dp structural hairline border,
  * format/series badges, and reading progress bar.
- * Tap to open in Reader; Long-press or tap `[•••]` to inspect/edit metadata or remove.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -58,7 +55,6 @@ fun IndustrialBookGridCard(
                 onLongClick = { onOpenDetails(book) }
             )
     ) {
-        // Cover Container with Overlay Technical Badges
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -73,7 +69,6 @@ fun IndustrialBookGridCard(
                 modifier = Modifier.matchParentSize()
             )
 
-            // Top-left format + DRM badge
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -86,7 +81,6 @@ fun IndustrialBookGridCard(
                 }
             }
 
-            // Top-right details / edit trigger button
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -99,13 +93,12 @@ fun IndustrialBookGridCard(
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "SPEC",
+                    text = "•••",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkPrimary
                 )
             }
 
-            // Bottom-right progress percentage pill
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -116,17 +109,15 @@ fun IndustrialBookGridCard(
             ) {
                 val pct = book.progressPercent.roundToInt()
                 Text(
-                    text = if (book.isFinished || pct >= 100) "DONE" else "$pct%",
+                    text = "$pct%",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (pct > 0) colors.accentOrange else colors.inkMuted
                 )
             }
         }
 
-        // Thin industrial reading progress bar directly below cover
         IndustrialProgressBar(progressPercent = book.progressPercent)
 
-        // Metadata Footer
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -135,7 +126,7 @@ fun IndustrialBookGridCard(
         ) {
             if (!book.formattedSeriesLabel.isNullOrBlank()) {
                 Text(
-                    text = book.formattedSeriesLabel!!.uppercase(),
+                    text = book.formattedSeriesLabel!!,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.accentOrange,
                     maxLines = 1,
@@ -153,7 +144,7 @@ fun IndustrialBookGridCard(
             )
 
             Text(
-                text = book.author.uppercase(),
+                text = book.author,
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.inkMuted,
                 maxLines = 1,
@@ -204,7 +195,6 @@ fun IndustrialSeriesGridCard(
                 .aspectRatio(0.68f)
                 .background(colors.surfaceElevated)
         ) {
-            // Layered stack effect in background
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -217,7 +207,7 @@ fun IndustrialSeriesGridCard(
                 title = series.seriesName,
                 author = series.primaryAuthor,
                 format = representativeBook.format,
-                seriesBadge = "SERIES // ${series.books.size} VOLS",
+                seriesBadge = "${series.books.size} Books",
                 modifier = Modifier
                     .matchParentSize()
                     .padding(end = 4.dp, bottom = 4.dp)
@@ -229,7 +219,7 @@ fun IndustrialSeriesGridCard(
                     .padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                TechnicalBadge(text = "SERIES • ${series.books.size}", accent = true)
+                TechnicalBadge(text = "${series.books.size} Books", accent = true)
             }
 
             Box(
@@ -241,7 +231,7 @@ fun IndustrialSeriesGridCard(
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "${series.completedCount}/${series.books.size} READ",
+                    text = "${series.completedCount}/${series.books.size}",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.accentOrange
                 )
@@ -257,11 +247,6 @@ fun IndustrialSeriesGridCard(
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Text(
-                text = "SERIES COLLECTION",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.accentOrange
-            )
-            Text(
                 text = series.seriesName,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = colors.inkPrimary,
@@ -270,7 +255,7 @@ fun IndustrialSeriesGridCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = series.primaryAuthor.uppercase(),
+                text = series.primaryAuthor,
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.inkMuted,
                 maxLines = 1,
@@ -281,7 +266,7 @@ fun IndustrialSeriesGridCard(
 }
 
 /**
- * Dense Teenage Engineering style tabular row for `TECHNICAL_LIST` view mode.
+ * Dense tabular row for `TECHNICAL_LIST` view mode.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -309,7 +294,6 @@ fun TechnicalBookTableRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Compact Thumbnail
             BookCoverThumbnail(
                 coverUri = book.coverUri,
                 title = book.title,
@@ -321,7 +305,6 @@ fun TechnicalBookTableRow(
                     .height(60.dp)
             )
 
-            // Main Technical Column
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -336,7 +319,7 @@ fun TechnicalBookTableRow(
                     }
                     if (!book.releaseDate.isNullOrBlank()) {
                         Text(
-                            text = "[${book.releaseDate.take(4)}]",
+                            text = book.releaseDate.take(4),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkMuted
                         )
@@ -356,7 +339,7 @@ fun TechnicalBookTableRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = book.author.uppercase(),
+                        text = book.author,
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted,
                         maxLines = 1,
@@ -365,7 +348,7 @@ fun TechnicalBookTableRow(
                     )
                     if (book.shelves.isNotEmpty()) {
                         Text(
-                            text = "// " + book.shelves.joinToString(", ") { it.name.uppercase() },
+                            text = book.shelves.joinToString(", ") { it.name },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.accentOrange,
                             maxLines = 1,
@@ -375,14 +358,13 @@ fun TechnicalBookTableRow(
                 }
             }
 
-            // Right Status & SPEC Action Column
             Column(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val pct = book.progressPercent.roundToInt()
                 Text(
-                    text = "${pct.toString().padStart(3, ' ')}%",
+                    text = "$pct%",
                     style = MaterialTheme.typography.labelLarge,
                     color = if (pct > 0) colors.accentOrange else colors.inkMuted
                 )
@@ -396,7 +378,7 @@ fun TechnicalBookTableRow(
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = "SPEC",
+                        text = "•••",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkPrimary
                     )
@@ -454,10 +436,10 @@ fun TechnicalSeriesTableRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TechnicalBadge(text = "SERIES // ${series.books.size} VOLS", accent = true)
+                    TechnicalBadge(text = "${series.books.size} Books", accent = true)
                     if (!series.earliestReleaseDate.isNullOrBlank()) {
                         Text(
-                            text = "[${series.earliestReleaseDate.take(4)}]",
+                            text = series.earliestReleaseDate.take(4),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkMuted
                         )
@@ -473,7 +455,7 @@ fun TechnicalSeriesTableRow(
                 )
 
                 Text(
-                    text = series.primaryAuthor.uppercase(),
+                    text = series.primaryAuthor,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted,
                     maxLines = 1,
@@ -486,12 +468,12 @@ fun TechnicalSeriesTableRow(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "${series.completedCount}/${series.books.size} READ",
+                    text = "${series.completedCount}/${series.books.size}",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.accentOrange
                 )
                 Text(
-                    text = "OPEN →",
+                    text = "Open →",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkPrimary
                 )
@@ -501,4 +483,3 @@ fun TechnicalSeriesTableRow(
         IndustrialProgressBar(progressPercent = series.averageProgressPercent, height = 3.dp)
     }
 }
-

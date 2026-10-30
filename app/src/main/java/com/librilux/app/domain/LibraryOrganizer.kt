@@ -1,14 +1,103 @@
 package com.librilux.app.domain
 
+import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.domain.model.BookItem
 import com.librilux.app.domain.model.SeriesGroup
 import com.librilux.app.domain.model.SortField
 import com.librilux.app.domain.model.SortOrder
 
 /**
- * Pure domain logic for filtering, sorting, and grouping books and series in the Library.
+ * Pure domain logic for fuzzy series enrichment, filtering, sorting, and grouping books
+ * and series in the Library.
  */
 object LibraryOrganizer {
+
+    /**
+     * Enriches books with title-extracted series metadata and performs library-wide fuzzy
+     * series matching so books with variations like:
+     * - "Ascension: The Beginning After the End (Book 8)"
+     * - "Apotheosis: The Beginning After the End, Book 12"
+     * are grouped into the same canonical series ("The Beginning After the End").
+     */
+    fun enrichBooksWithFuzzySeries(books: List<BookItem>): List<BookItem> {
+        if (books.isEmpty()) return books
+
+        // Step 1: Extract series & index from title for any book missing seriesName or seriesIndex
+        val step1 = books.map { book ->
+            if (!book.seriesName.isNullOrBlank() && book.seriesIndex != null) {
+                book
+            } else {
+                val parsed = SeriesHeuristics.extractFromTitle(book.title)
+                val resolvedSeries = book.seriesName?.takeIf { it.isNotBlank() } ?: parsed.seriesName
+                val resolvedIndex = book.seriesIndex
+                    ?: parsed.seriesIndex
+                    ?: if (!resolvedSeries.isNullOrBlank()) SeriesHeuristics.extractBookNumberOnly(book.title) else null
+
+                if (resolvedSeries != book.seriesName || resolvedIndex != book.seriesIndex) {
+                    book.copy(seriesName = resolvedSeries, seriesIndex = resolvedIndex)
+                } else {
+                    book
+                }
+            }
+        }
+
+        // Step 2: Build canonical series clusters using fuzzy key matching
+        val canonicalClusters = mutableListOf<MutableList<String>>()
+        for (book in step1) {
+            val sName = book.seriesName?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val matchingCluster = canonicalClusters.firstOrNull { cluster ->
+                cluster.any { existing -> SeriesHeuristics.areSeriesNamesFuzzyMatch(existing, sName) }
+            }
+            if (matchingCluster != null) {
+                matchingCluster.add(sName)
+            } else {
+                canonicalClusters.add(mutableListOf(sName))
+            }
+        }
+
+        // Choose the best canonical display name for each cluster (preferring one starting with "The " or most frequent)
+        val rawToCanonical = mutableMapOf<String, String>()
+        val canonicalSeriesList = mutableListOf<String>()
+        for (cluster in canonicalClusters) {
+            val canonical = cluster
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<String, Int>> { it.value }
+                        .thenByDescending { it.key.startsWith("The ", ignoreCase = true) }
+                        .thenBy { it.key.length }
+                )
+                .first()
+                .key
+            canonicalSeriesList.add(canonical)
+            for (variant in cluster) {
+                rawToCanonical[variant] = canonical
+            }
+        }
+
+        // Step 3: Normalize series names to their cluster canonical name, AND check if any remaining
+        // standalone book has a title that contains a known canonical series name!
+        return step1.map { book ->
+            val currentSeries = book.seriesName?.trim()?.takeIf { it.isNotEmpty() }
+            if (currentSeries != null) {
+                val canonical = rawToCanonical[currentSeries] ?: currentSeries
+                val idx = book.seriesIndex ?: SeriesHeuristics.extractBookNumberOnly(book.title)
+                book.copy(seriesName = canonical, seriesIndex = idx)
+            } else {
+                // Fuzzy scan against known canonical series in the library
+                val matchedCanonical = canonicalSeriesList.firstOrNull { knownSeries ->
+                    SeriesHeuristics.doesTitleContainSeries(book.title, knownSeries)
+                }
+                if (matchedCanonical != null) {
+                    val idx = book.seriesIndex ?: SeriesHeuristics.extractBookNumberOnly(book.title)
+                    book.copy(seriesName = matchedCanonical, seriesIndex = idx)
+                } else {
+                    book
+                }
+            }
+        }
+    }
 
     /**
      * Filters books by search query and active shelf ID (`null` = All Books).
@@ -66,9 +155,8 @@ object LibraryOrganizer {
     }
 
     /**
-     * Groups books that have a non-empty `seriesName` into [SeriesGroup] items, while returning
-     * standalone books alongside them. Also sorts the [SeriesGroup] list according to [sortField]
-     * and [sortOrder].
+     * Groups books that have a non-empty `seriesName` into [SeriesGroup] items using fuzzy
+     * series keys, while returning standalone books alongside them.
      */
     fun buildSeriesGroupsAndStandalones(
         filteredBooks: List<BookItem>,
@@ -77,9 +165,8 @@ object LibraryOrganizer {
     ): GroupedLibraryContent {
         val (inSeries, standalones) = filteredBooks.partition { !it.seriesName.isNullOrBlank() }
 
-        val groupedMap = inSeries.groupBy { it.seriesName!!.trim().lowercase() }
+        val groupedMap = inSeries.groupBy { SeriesHeuristics.fuzzySeriesKey(it.seriesName!!) }
         val seriesGroups = groupedMap.values.map { rawGroup ->
-            // Default internal book order inside a series card is Series Index ASC
             val orderedBooks = sortBooks(rawGroup, SortField.SERIES_INDEX, SortOrder.ASC)
             val canonicalSeriesName = orderedBooks.first().seriesName!!.trim()
             val primaryAuthor = orderedBooks
@@ -131,9 +218,6 @@ object LibraryOrganizer {
         )
     }
 
-    /**
-     * Strips leading articles ("The ", "A ", "An ") for natural alphabetical title sorting.
-     */
     internal fun normalizeSortTitle(title: String): String {
         val lower = title.trim().lowercase()
         return when {
@@ -149,4 +233,3 @@ object LibraryOrganizer {
         val standaloneBooks: List<BookItem>
     )
 }
-

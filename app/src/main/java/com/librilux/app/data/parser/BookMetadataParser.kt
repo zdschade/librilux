@@ -8,18 +8,10 @@ import com.librilux.app.domain.model.ExtractedBookMetadata
 /**
  * Unified coordinator that extracts book metadata and cover artwork across all supported
  * formats (`EPUB`, `MOBI`, `AZW`, `AZW3`, `PDF`, `TXT`, `HTML`), combining embedded metadata
- * with intelligent filename and Calibre folder structure heuristics.
+ * with [SeriesHeuristics] and Calibre folder structure analysis.
  */
 object BookMetadataParser {
 
-    /**
-     * Parses filename and relative folder structure for fallback Title, Author, and Series info.
-     * Supports conventions like:
-     * - `Author/Title/Book.epub`
-     * - `Author/Series Name/01 - Title.epub`
-     * - `Author - [Series #2] - Title.epub`
-     * - `Title (Series #1) - Author.epub`
-     */
     fun inferFromPathAndFilename(
         fileName: String,
         relativePath: String = ""
@@ -44,39 +36,57 @@ object BookMetadataParser {
             }
         }
 
-        // Check bracketed or parenthesized series in filename: e.g. "[Dune #1]" or "(Foundation 2)"
-        val bracketSeriesRegex = Regex("""[\[\(]([^\]\)]+?)\s*(?:#|Book\s+|Vol\.?\s*)(\d+(?:\.\d+)?)[\]\)]""", RegexOption.IGNORE_CASE)
+        // First check bracketed or parenthesized series in filename: e.g. "[Dune #1]" or "(Foundation 2)"
+        val bracketSeriesRegex = Regex(
+            """[\[\(]([^\]\)]+?)\s*(?:,\s*|\s+)(?:#|Book\s+#?|Vol\.?\s*#?|Volume\s+#?)(\d+(?:\.\d+)?)[\]\)]""",
+            RegexOption.IGNORE_CASE
+        )
         val bracketMatch = bracketSeriesRegex.find(workingTitle)
         if (bracketMatch != null) {
-            inferredSeries = bracketMatch.groupValues[1].trim()
+            inferredSeries = bracketMatch.groupValues[1].trim(' ', ',', '-', ':')
             inferredSeriesIndex = bracketMatch.groupValues[2].toDoubleOrNull()
-            workingTitle = workingTitle.removeRange(bracketMatch.range).trim(' ', '-', '_')
+            workingTitle = workingTitle.removeRange(bracketMatch.range).trim(' ', '-', '_', ':')
         }
 
-        // Check "Author - Series #1 - Title" or "Author - Title"
+        // Check "Author - [Series #1] - Title" or "Author - Title"
         val dashParts = workingTitle.split(" - ").map { it.trim() }.filter { it.isNotEmpty() }
         if (dashParts.size >= 3) {
             if (inferredAuthor == null) inferredAuthor = dashParts[0]
             val middle = dashParts[1]
-            val seriesMatch = Regex("""^(.*?)\s*#?(\d+(?:\.\d+)?)$""").find(middle)
+            val seriesMatch = Regex("""^(.*?)\s*(?:#|Book\s+|Vol\.?\s*)?(\d+(?:\.\d+)?)$""", RegexOption.IGNORE_CASE).find(middle)
             if (seriesMatch != null && seriesMatch.groupValues[1].isNotBlank()) {
-                inferredSeries = seriesMatch.groupValues[1].trim()
+                inferredSeries = seriesMatch.groupValues[1].trim(' ', ',', '-', ':')
                 inferredSeriesIndex = seriesMatch.groupValues[2].toDoubleOrNull()
             }
             workingTitle = dashParts.drop(2).joinToString(" - ")
         } else if (dashParts.size == 2) {
-            // Check if first part is a leading index like "01 - Title"
             val leadingIdx = dashParts[0].toDoubleOrNull()
             if (leadingIdx != null) {
                 if (inferredSeriesIndex == null) inferredSeriesIndex = leadingIdx
                 workingTitle = dashParts[1]
             } else {
-                if (inferredAuthor == null) inferredAuthor = dashParts[0]
-                workingTitle = dashParts[1]
+                // Could be "Author - Title" OR "Title - Series, Book 12"
+                val titleHeuristic = SeriesHeuristics.extractFromTitle(workingTitle)
+                if (titleHeuristic.seriesName != null) {
+                    inferredSeries = titleHeuristic.seriesName
+                    inferredSeriesIndex = titleHeuristic.seriesIndex ?: inferredSeriesIndex
+                    workingTitle = titleHeuristic.cleanTitle
+                } else {
+                    if (inferredAuthor == null) inferredAuthor = dashParts[0]
+                    workingTitle = dashParts[1]
+                }
             }
         }
 
-        // Strip Calibre trailing ID if present, e.g. "Dune (142)"
+        // Run SeriesHeuristics on workingTitle in case it's "Apotheosis: The Beginning After the End, Book 12"
+        val seriesParsed = SeriesHeuristics.extractFromTitle(workingTitle)
+        if (inferredSeries == null && !seriesParsed.seriesName.isNullOrBlank()) {
+            inferredSeries = seriesParsed.seriesName
+        }
+        if (inferredSeriesIndex == null && seriesParsed.seriesIndex != null) {
+            inferredSeriesIndex = seriesParsed.seriesIndex
+        }
+
         workingTitle = workingTitle.replace(Regex("""\s*\(\d+\)$"""), "").trim()
 
         return FilenameHeuristics(
@@ -155,11 +165,24 @@ object BookMetadataParser {
             )
         }
 
+        val resolvedTitle = extracted.title.takeIf { it.isNotBlank() } ?: heuristics.title
+        val titleSeries = SeriesHeuristics.extractFromTitle(resolvedTitle)
+
+        val resolvedSeriesName = extracted.seriesName?.takeIf { it.isNotBlank() }
+            ?: titleSeries.seriesName?.takeIf { it.isNotBlank() }
+            ?: heuristics.seriesName
+
+        val resolvedSeriesIndex = extracted.seriesIndex
+            ?: titleSeries.seriesIndex
+            ?: heuristics.seriesIndex
+            ?: SeriesHeuristics.extractBookNumberOnly(resolvedTitle)
+            ?: SeriesHeuristics.extractBookNumberOnly(fileName)
+
         return extracted.copy(
-            title = extracted.title.takeIf { it.isNotBlank() } ?: heuristics.title,
+            title = resolvedTitle,
             author = extracted.author.takeIf { it.isNotBlank() && it != "Unknown Author" } ?: heuristics.author,
-            seriesName = extracted.seriesName?.takeIf { it.isNotBlank() } ?: heuristics.seriesName,
-            seriesIndex = extracted.seriesIndex ?: heuristics.seriesIndex
+            seriesName = resolvedSeriesName,
+            seriesIndex = resolvedSeriesIndex
         )
     }
 
@@ -170,4 +193,3 @@ object BookMetadataParser {
         val seriesIndex: Double?
     )
 }
-

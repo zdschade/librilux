@@ -62,6 +62,7 @@ enum class LibraryViewMode(val label: String) {
 /**
  * Represents a custom user-defined Shelf for grouping books and series.
  */
+@Serializable
 data class Shelf(
     val id: Long,
     val name: String,
@@ -72,6 +73,7 @@ data class Shelf(
 /**
  * Core domain representation of a book in the Librilux library.
  */
+@Serializable
 data class BookItem(
     val id: Long,
     val title: String,

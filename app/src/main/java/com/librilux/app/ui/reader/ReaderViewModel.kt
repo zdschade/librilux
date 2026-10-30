@@ -2,6 +2,8 @@ package com.librilux.app.ui.reader
 
 import android.app.Application
 import android.net.Uri
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.librilux.app.data.local.AppPreferences
@@ -9,6 +11,8 @@ import com.librilux.app.data.local.LibriluxDatabase
 import com.librilux.app.data.local.entity.BookmarkEntity
 import com.librilux.app.data.local.entity.HighlightEntity
 import com.librilux.app.data.parser.BookContentParser
+import com.librilux.app.data.storage.PaginationLayoutKey
+import com.librilux.app.data.storage.RecentBookCache
 import com.librilux.app.domain.ReaderPage
 import com.librilux.app.domain.ReaderPaginator
 import com.librilux.app.domain.model.BookChapter
@@ -70,50 +74,76 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val database = LibriluxDatabase.getInstance(application)
     private val bookDao = database.bookDao()
     private val readerDataDao = database.readerDataDao()
-    private val preferences = AppPreferences(application)
+    val preferences = AppPreferences(application)
 
     private val _uiState = MutableStateFlow(
         ReaderUiState(settings = preferences.readerSettings.value)
     )
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
-    private var viewportWidthDp: Int = 380
-    private var viewportHeightDp: Int = 680
-    private var viewportDensity: Float = 2.75f
-    private var viewportFontScale: Float = 1.0f
-
     private var bookmarkObserverJob: Job? = null
     private var highlightObserverJob: Job? = null
     private var progressPersistJob: Job? = null
+    private var paginationJob: Job? = null
 
     init {
         viewModelScope.launch {
             preferences.readerSettings.collectLatest { newSettings ->
-                val currentChapters = _uiState.value.chapters
-                val curChap = _uiState.value.currentChapterIndex
-                val curPara = _uiState.value.currentParagraphIndex
-                if (currentChapters.isNotEmpty()) {
-                    val repaginated = withContext(Dispatchers.Default) {
-                        ReaderPaginator.paginate(
-                            chapters = currentChapters,
-                            settings = newSettings,
-                            viewportWidthDp = viewportWidthDp,
-                            viewportHeightDp = viewportHeightDp,
-                            density = viewportDensity,
-                            fontScale = viewportFontScale
-                        )
-                    }
-                    val targetPage = ReaderPaginator.findPageIndexForPosition(repaginated, curChap, curPara)
-                    _uiState.update {
-                        it.copy(
-                            settings = newSettings,
-                            pages = repaginated,
-                            currentPageIndex = targetPage
-                        )
-                    }
-                } else {
-                    _uiState.update { it.copy(settings = newSettings) }
+                _uiState.update { it.copy(settings = newSettings) }
+            }
+        }
+    }
+
+    /**
+     * Reopens a book by ID on app cold startup if the user was reading when the app was closed.
+     */
+    fun openBookByIdOnStartup(bookId: Long, onMissingBook: () -> Unit) {
+        // Fast path: if cached library snapshot has this book, open synchronously in 0ms
+        val cachedSnapshot = preferences.loadCachedLibrarySnapshot()
+        val cachedTarget = cachedSnapshot?.books?.firstOrNull { it.id == bookId }
+        if (cachedTarget != null) {
+            openBook(cachedTarget, cachedSnapshot.books)
+        }
+
+        viewModelScope.launch {
+            val targetWithShelves = withContext(Dispatchers.IO) {
+                bookDao.getBookWithShelvesById(bookId)
+            }
+            if (targetWithShelves == null) {
+                preferences.setLastOpenBookId(null)
+                onMissingBook()
+                return@launch
+            }
+            if (cachedTarget == null) {
+                val allEntities = withContext(Dispatchers.IO) {
+                    bookDao.getAllBooksOnce()
                 }
+                val allDomainBooks = allEntities.map { entity ->
+                    val format = runCatching { BookFormat.valueOf(entity.formatName) }.getOrDefault(BookFormat.EPUB)
+                    BookItem(
+                        id = entity.id,
+                        title = entity.title,
+                        author = entity.author,
+                        seriesName = entity.seriesName,
+                        seriesIndex = entity.seriesIndex,
+                        releaseDate = entity.releaseDate,
+                        addedAt = entity.addedAt,
+                        lastReadAt = entity.lastReadAt,
+                        fileUri = entity.fileUri,
+                        relativePath = entity.relativePath,
+                        fileHash = entity.fileHash,
+                        fileSize = entity.fileSize,
+                        format = format,
+                        coverUri = entity.coverUri,
+                        progressPercent = entity.progressPercent,
+                        currentChapter = entity.currentChapter,
+                        currentOffset = entity.currentOffset,
+                        totalLocations = entity.totalLocations,
+                        isFinished = entity.isFinished,
+                        isDrmProtected = entity.isDrmProtected
+                    )
+                }
+                openBook(targetWithShelves.toDomain(), allDomainBooks)
             }
         }
     }
@@ -122,30 +152,83 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         bookmarkObserverJob?.cancel()
         highlightObserverJob?.cancel()
         progressPersistJob?.cancel()
+        paginationJob?.cancel()
 
+        // Record that this book is actively open in the Reader so cold-start reopens here
+        preferences.setLastOpenBookId(book.id)
+
+        val app = getApplication<Application>()
+        val currentSettings = preferences.readerSettings.value
         val nextInSeries = ReaderPaginator.findNextBookInSeries(book, allLibraryBooks)
 
-        _uiState.update {
-            ReaderUiState(
-                book = book,
-                isLoading = true,
-                settings = preferences.readerSettings.value,
-                currentChapterIndex = book.currentChapter.coerceAtLeast(0),
-                currentParagraphIndex = book.currentOffset.coerceAtLeast(0),
-                progressPercent = book.progressPercent,
-                nextBookInSeries = nextInSeries,
-                showSeriesCompletionPrompt = false
-            )
+        // Check if this book is already active in _uiState or cached in RecentBookCache for 0ms resume
+        val existingState = _uiState.value
+        val inMemoryParsed = if (existingState.book?.fileHash == book.fileHash && existingState.chapters.isNotEmpty()) {
+            com.librilux.app.domain.model.ParsedBookContent(chapters = existingState.chapters)
+        } else {
+            RecentBookCache.getOrLoadCachedChapters(app, book.fileHash)
         }
 
-        // Observe bookmarks for this book's SHA-256 hash
+        val cachedPages = RecentBookCache.getAnyCachedPagesForBook(book.fileHash, currentSettings)
+
+        if (inMemoryParsed != null && inMemoryParsed.chapters.isNotEmpty() && book.format != BookFormat.PDF) {
+            val validChapter = book.currentChapter.coerceIn(0, (inMemoryParsed.chapters.size - 1).coerceAtLeast(0))
+            val validPara = book.currentOffset.coerceAtLeast(0)
+            val initialPages = cachedPages ?: emptyList()
+            val targetPage = if (initialPages.isNotEmpty()) {
+                ReaderPaginator.findPageIndexForPosition(initialPages, validChapter, validPara)
+            } else {
+                0
+            }
+            val pct = if (initialPages.size > 1) {
+                ((targetPage + 1).toFloat() / initialPages.size.toFloat() * 100f).coerceIn(0f, 100f)
+            } else {
+                book.progressPercent
+            }
+
+            _uiState.update {
+                ReaderUiState(
+                    book = book,
+                    isLoading = false,
+                    settings = currentSettings,
+                    chapters = inMemoryParsed.chapters,
+                    pages = initialPages,
+                    currentPageIndex = targetPage,
+                    currentChapterIndex = validChapter,
+                    currentParagraphIndex = validPara,
+                    progressPercent = pct,
+                    bookmarks = if (existingState.book?.fileHash == book.fileHash) existingState.bookmarks else emptyList(),
+                    highlights = if (existingState.book?.fileHash == book.fileHash) existingState.highlights else emptyList(),
+                    nextBookInSeries = nextInSeries,
+                    showSeriesCompletionPrompt = false
+                )
+            }
+
+            // If loaded from persisted snapshot rather than live memory, warm embedded images in background
+            if (RecentBookCache.getMemoryParsedContent(book.fileHash) == null) {
+                RecentBookCache.preloadBookInBackground(app, book)
+            }
+        } else {
+            _uiState.update {
+                ReaderUiState(
+                    book = book,
+                    isLoading = true,
+                    settings = currentSettings,
+                    currentChapterIndex = book.currentChapter.coerceAtLeast(0),
+                    currentParagraphIndex = book.currentOffset.coerceAtLeast(0),
+                    progressPercent = book.progressPercent,
+                    nextBookInSeries = nextInSeries,
+                    showSeriesCompletionPrompt = false
+                )
+            }
+        }
+
         bookmarkObserverJob = viewModelScope.launch {
             readerDataDao.observeBookmarksForBook(book.fileHash).collectLatest { list ->
                 _uiState.update { it.copy(bookmarks = list) }
             }
         }
 
-        // Observe highlights for this book's SHA-256 hash
         highlightObserverJob = viewModelScope.launch {
             readerDataDao.observeHighlightsForBook(book.fileHash).collectLatest { list ->
                 _uiState.update { it.copy(highlights = list) }
@@ -167,8 +250,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        if (inMemoryParsed != null && inMemoryParsed.chapters.isNotEmpty()) {
+            // Already populated synchronously from cache above
+            return
+        }
+
         viewModelScope.launch {
-            val app = getApplication<Application>()
             val parsed = withContext(Dispatchers.IO) {
                 BookContentParser.parseBookContent(
                     contentResolver = app.contentResolver,
@@ -189,82 +276,158 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
-            val currentSettings = _uiState.value.settings
-            val pages = withContext(Dispatchers.Default) {
-                ReaderPaginator.paginate(
-                    chapters = parsed.chapters,
-                    settings = currentSettings,
-                    viewportWidthDp = viewportWidthDp,
-                    viewportHeightDp = viewportHeightDp,
-                    density = viewportDensity,
-                    fontScale = viewportFontScale
-                )
-            }
+            RecentBookCache.putParsedContent(app, book.fileHash, parsed, persistAsMostRecent = true)
 
             val validChapter = book.currentChapter.coerceIn(0, (parsed.chapters.size - 1).coerceAtLeast(0))
             val validPara = book.currentOffset.coerceAtLeast(0)
-            val initialPageIdx = ReaderPaginator.findPageIndexForPosition(pages, validChapter, validPara)
-
-            val computedPct = if (pages.size <= 1) {
-                100f
-            } else {
-                ((initialPageIdx + 1).toFloat() / pages.size.toFloat() * 100f).coerceIn(0f, 100f)
-            }
 
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     chapters = parsed.chapters,
-                    pages = pages,
-                    currentPageIndex = initialPageIdx,
                     currentChapterIndex = validChapter,
-                    currentParagraphIndex = validPara,
-                    progressPercent = if (book.progressPercent > 0f && initialPageIdx == 0) book.progressPercent else computedPct
+                    currentParagraphIndex = validPara
                 )
             }
         }
     }
 
-    fun onViewportMeasured(
-        widthDp: Int,
-        heightDp: Int,
-        density: Float = 2.75f,
-        fontScale: Float = 1.0f
+    /**
+     * Called when the user explicitly closes the Reader to return to the Library.
+     * Clears `lastOpenBookId` so the next app launch opens to the Library.
+     */
+    fun onExitReaderToLibrary() {
+        preferences.setLastOpenBookId(null)
+        flushPendingProgressNow()
+    }
+
+    /**
+     * Performs pixel-accurate dynamic pagination using Compose's [TextMeasurer] and exact
+     * reading box dimensions (`usableWidthPx`, `usableHeightPx`).
+     * Reuses cached pages from [RecentBookCache] when available, or performs an instant
+     * active-chapter-first measurement followed by full-book measurement in the background.
+     */
+    fun onViewportAndStyleReady(
+        textMeasurer: TextMeasurer,
+        bodyFirstLineStyle: TextStyle,
+        bodyContinuationStyle: TextStyle,
+        headingStyle: TextStyle,
+        subheadingStyle: TextStyle,
+        usableWidthPx: Int,
+        usableHeightPx: Int,
+        paraGapPx: Int,
+        headingBottomPadPx: Int
     ) {
-        if (widthDp <= 100 || heightDp <= 150) return
-        val sameSize = kotlin.math.abs(widthDp - viewportWidthDp) < 6 &&
-            kotlin.math.abs(heightDp - viewportHeightDp) < 6 &&
-            kotlin.math.abs(density - viewportDensity) < 0.05f &&
-            kotlin.math.abs(fontScale - viewportFontScale) < 0.02f
-        if (sameSize) return
+        val state = _uiState.value
+        val book = state.book ?: return
+        val chapters = state.chapters
+        if (chapters.isEmpty() || usableWidthPx <= 50 || usableHeightPx <= 50) return
 
-        viewportWidthDp = widthDp
-        viewportHeightDp = heightDp
-        viewportDensity = density
-        viewportFontScale = fontScale
+        val layoutKey = PaginationLayoutKey.from(
+            fileHash = book.fileHash,
+            settings = state.settings,
+            usableWidthPx = usableWidthPx,
+            usableHeightPx = usableHeightPx
+        )
 
-        val chapters = _uiState.value.chapters
-        if (chapters.isEmpty()) return
+        val exactCached = RecentBookCache.getCachedPages(layoutKey)
+        if (exactCached != null) {
+            if (state.pages !== exactCached) {
+                val targetPage = ReaderPaginator.findPageIndexForPosition(
+                    exactCached,
+                    state.currentChapterIndex,
+                    state.currentParagraphIndex
+                )
+                val computedPct = if (exactCached.size <= 1) {
+                    100f
+                } else {
+                    ((targetPage + 1).toFloat() / exactCached.size.toFloat() * 100f).coerceIn(0f, 100f)
+                }
+                _uiState.update {
+                    it.copy(
+                        pages = exactCached,
+                        currentPageIndex = targetPage,
+                        progressPercent = computedPct
+                    )
+                }
+            }
+            return
+        }
 
-        viewModelScope.launch {
+        paginationJob?.cancel()
+        paginationJob = viewModelScope.launch {
             val curChap = _uiState.value.currentChapterIndex
             val curPara = _uiState.value.currentParagraphIndex
-            val settings = _uiState.value.settings
-            val repaginated = withContext(Dispatchers.Default) {
-                ReaderPaginator.paginate(
+
+            // Fast first pass: if pages are currently empty and book has multiple chapters,
+            // measure only the active chapter & neighbors first (~3ms) so the screen renders immediately!
+            if (_uiState.value.pages.isEmpty() && chapters.size > 3) {
+                val activeWindow = setOf(
+                    (curChap - 1).coerceAtLeast(0),
+                    curChap,
+                    (curChap + 1).coerceAtMost(chapters.lastIndex)
+                )
+                val quickPages = withContext(Dispatchers.Default) {
+                    ReaderPaginator.paginateWithMeasurer(
+                        chapters = chapters,
+                        textMeasurer = textMeasurer,
+                        bodyFirstLineStyle = bodyFirstLineStyle,
+                        bodyContinuationStyle = bodyContinuationStyle,
+                        headingStyle = headingStyle,
+                        subheadingStyle = subheadingStyle,
+                        usableWidthPx = usableWidthPx,
+                        usableHeightPx = usableHeightPx,
+                        paraGapPx = paraGapPx,
+                        headingBottomPadPx = headingBottomPadPx,
+                        exactChapterIndices = activeWindow
+                    )
+                }
+                val quickTarget = ReaderPaginator.findPageIndexForPosition(quickPages, curChap, curPara)
+                val quickPct = if (quickPages.size <= 1) {
+                    100f
+                } else {
+                    ((quickTarget + 1).toFloat() / quickPages.size.toFloat() * 100f).coerceIn(0f, 100f)
+                }
+                _uiState.update {
+                    it.copy(
+                        pages = quickPages,
+                        currentPageIndex = quickTarget,
+                        progressPercent = quickPct
+                    )
+                }
+            }
+
+            // Full-book pass in background
+            val pages = withContext(Dispatchers.Default) {
+                ReaderPaginator.paginateWithMeasurer(
                     chapters = chapters,
-                    settings = settings,
-                    viewportWidthDp = viewportWidthDp,
-                    viewportHeightDp = viewportHeightDp,
-                    density = viewportDensity,
-                    fontScale = viewportFontScale
+                    textMeasurer = textMeasurer,
+                    bodyFirstLineStyle = bodyFirstLineStyle,
+                    bodyContinuationStyle = bodyContinuationStyle,
+                    headingStyle = headingStyle,
+                    subheadingStyle = subheadingStyle,
+                    usableWidthPx = usableWidthPx,
+                    usableHeightPx = usableHeightPx,
+                    paraGapPx = paraGapPx,
+                    headingBottomPadPx = headingBottomPadPx,
+                    exactChapterIndices = null
                 )
             }
-            val targetPage = ReaderPaginator.findPageIndexForPosition(repaginated, curChap, curPara)
+            RecentBookCache.putCachedPages(layoutKey, pages)
+
+            val latestChap = _uiState.value.currentChapterIndex
+            val latestPara = _uiState.value.currentParagraphIndex
+            val targetPage = ReaderPaginator.findPageIndexForPosition(pages, latestChap, latestPara)
+            val computedPct = if (pages.size <= 1) {
+                100f
+            } else {
+                ((targetPage + 1).toFloat() / pages.size.toFloat() * 100f).coerceIn(0f, 100f)
+            }
             _uiState.update {
                 it.copy(
-                    pages = repaginated,
-                    currentPageIndex = targetPage
+                    pages = pages,
+                    currentPageIndex = targetPage,
+                    progressPercent = computedPct
                 )
             }
         }
@@ -389,6 +552,34 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         onPageChanged(targetPage)
     }
 
+    /**
+     * Jumps to a highlight, supporting both paragraph-index and chapter-char-offset highlights.
+     */
+    fun jumpToHighlight(highlight: HighlightEntity) {
+        val pages = _uiState.value.pages
+        if (pages.isEmpty()) return
+        val byCharOffset = if (highlight.endOffset > highlight.startOffset) {
+            pages.indexOfFirst { page ->
+                page.chapterIndex == highlight.chapterIndex &&
+                    highlight.startOffset in page.startCharInChapter..page.endCharInChapter
+            }
+        } else -1
+
+        val byTextMatch = if (byCharOffset < 0) {
+            pages.indexOfFirst { page ->
+                page.chapterIndex == highlight.chapterIndex &&
+                    page.paragraphs.any { it.text.contains(highlight.selectedText.take(30), ignoreCase = true) }
+            }
+        } else -1
+
+        val targetPage = when {
+            byCharOffset >= 0 -> byCharOffset
+            byTextMatch >= 0 -> byTextMatch
+            else -> ReaderPaginator.findPageIndexForPosition(pages, highlight.chapterIndex, highlight.startOffset)
+        }
+        onPageChanged(targetPage)
+    }
+
     fun dismissSeriesCompletionPrompt() {
         _uiState.update { it.copy(showSeriesCompletionPrompt = false) }
     }
@@ -442,7 +633,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addHighlight(
         chapterIndex: Int,
-        paragraphIndex: Int,
+        startCharInChapter: Int,
+        endCharInChapter: Int,
         selectedText: String,
         colorHex: String,
         note: String?
@@ -459,8 +651,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     bookTitle = book.title,
                     bookAuthor = book.author,
                     chapterIndex = chapterIndex,
-                    startOffset = paragraphIndex,
-                    endOffset = paragraphIndex,
+                    startOffset = startCharInChapter,
+                    endOffset = endCharInChapter,
                     selectedText = cleanText,
                     note = note?.trim()?.takeIf { it.isNotEmpty() },
                     colorHex = colorHex
@@ -546,12 +738,38 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         preferences.updateReaderSettings { it.copy(horizontalMarginDp = marginDp.coerceIn(8, 48)) }
     }
 
+    fun setTopMarginDp(marginDp: Int) {
+        preferences.updateReaderSettings { it.copy(topMarginDp = marginDp.coerceIn(0, 64)) }
+    }
+
+    fun setBottomMarginDp(marginDp: Int) {
+        preferences.updateReaderSettings { it.copy(bottomMarginDp = marginDp.coerceIn(0, 64)) }
+    }
+
+    fun setAllMarginsDp(horizontalDp: Int, topDp: Int, bottomDp: Int) {
+        preferences.updateReaderSettings {
+            it.copy(
+                horizontalMarginDp = horizontalDp.coerceIn(8, 48),
+                topMarginDp = topDp.coerceIn(0, 64),
+                bottomMarginDp = bottomDp.coerceIn(0, 64)
+            )
+        }
+    }
+
     fun setTextAlign(align: ReaderTextAlign) {
         preferences.updateReaderSettings { it.copy(textAlign = align) }
     }
 
     fun setHyphenation(enabled: Boolean) {
         preferences.updateReaderSettings { it.copy(hyphenation = enabled) }
+    }
+
+    fun setFirstLineIndent(enabled: Boolean) {
+        preferences.updateReaderSettings { it.copy(firstLineIndent = enabled) }
+    }
+
+    fun setImmersiveFullscreen(enabled: Boolean) {
+        preferences.updateReaderSettings { it.copy(immersiveFullscreen = enabled) }
     }
 
     fun setPdfInvertInDarkMode(invert: Boolean) {
@@ -566,18 +784,82 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val book = _uiState.value.book ?: return
         val clampedPct = progressPercent.coerceIn(0f, 100f)
         val isFinished = clampedPct >= 99.5f
+        val now = System.currentTimeMillis()
+        updateCachedBookProgressInSnapshot(book.id, chapterIndex, offset, clampedPct, isFinished, now)
 
         progressPersistJob?.cancel()
         progressPersistJob = viewModelScope.launch {
-            delay(450L)
+            delay(400L)
             bookDao.updateReadingProgress(
                 bookId = book.id,
                 progressPercent = clampedPct,
                 currentChapter = chapterIndex,
                 currentOffset = offset,
                 isFinished = isFinished,
-                lastReadAt = System.currentTimeMillis()
+                lastReadAt = now
             )
         }
+    }
+
+    private fun flushPendingProgressNow() {
+        val state = _uiState.value
+        val book = state.book ?: return
+        val clampedPct = state.progressPercent.coerceIn(0f, 100f)
+        val isFinished = clampedPct >= 99.5f
+        val now = System.currentTimeMillis()
+        updateCachedBookProgressInSnapshot(
+            bookId = book.id,
+            chapterIndex = state.currentChapterIndex,
+            offset = state.currentParagraphIndex,
+            progressPercent = clampedPct,
+            isFinished = isFinished,
+            lastReadAt = now
+        )
+        progressPersistJob?.cancel()
+        viewModelScope.launch {
+            bookDao.updateReadingProgress(
+                bookId = book.id,
+                progressPercent = clampedPct,
+                currentChapter = state.currentChapterIndex,
+                currentOffset = state.currentParagraphIndex,
+                isFinished = isFinished,
+                lastReadAt = now
+            )
+        }
+    }
+
+    private fun updateCachedBookProgressInSnapshot(
+        bookId: Long,
+        chapterIndex: Int,
+        offset: Int,
+        progressPercent: Float,
+        isFinished: Boolean,
+        lastReadAt: Long
+    ) {
+        val updatedBook = _uiState.value.book?.copy(
+            currentChapter = chapterIndex,
+            currentOffset = offset,
+            progressPercent = progressPercent,
+            isFinished = isFinished,
+            lastReadAt = lastReadAt
+        )
+        if (updatedBook != null) {
+            _uiState.update { it.copy(book = updatedBook) }
+        }
+        val snapshot = preferences.loadCachedLibrarySnapshot() ?: return
+        val updatedBooks = snapshot.books.map { item ->
+            if (item.id == bookId) {
+                item.copy(
+                    currentChapter = chapterIndex,
+                    currentOffset = offset,
+                    progressPercent = progressPercent,
+                    isFinished = isFinished,
+                    lastReadAt = lastReadAt
+                )
+            } else {
+                item
+            }
+        }
+        preferences.saveCachedLibrarySnapshot(updatedBooks, snapshot.shelves)
     }
 }

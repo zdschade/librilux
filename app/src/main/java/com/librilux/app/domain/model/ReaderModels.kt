@@ -47,10 +47,14 @@ data class ReaderSettings(
     val fontWeight: ReaderFontWeight = ReaderFontWeight.REGULAR,
     val fontSizeSp: Float = 18f, // 12..32
     val lineHeightMultiplier: Float = 1.55f, // 1.1..2.2
-    val paragraphSpacingDp: Int = 10, // 0..24
+    val paragraphSpacingDp: Int = 8, // 0..24
     val horizontalMarginDp: Int = 20, // 8..48
+    val topMarginDp: Int = 12, // 0..64
+    val bottomMarginDp: Int = 12, // 0..64
     val textAlign: ReaderTextAlign = ReaderTextAlign.JUSTIFY,
     val hyphenation: Boolean = true,
+    val firstLineIndent: Boolean = false,
+    val immersiveFullscreen: Boolean = true, // Hide status & nav bars by default
     val pdfInvertInDarkMode: Boolean = false
 )
 
@@ -70,6 +74,7 @@ object RichTextStyles {
 /**
  * A range `[start, end)` within a paragraph's plain text with [styleFlags] from [RichTextStyles].
  */
+@Serializable
 data class InlineStyleSpan(
     val start: Int,
     val end: Int,
@@ -80,6 +85,7 @@ data class InlineStyleSpan(
  * A single structured block inside a [BookChapter]: either a rich-formatted text paragraph
  * (with [spans]) or an embedded image (`<img>` / `<svg><image>`) keyed by [imageEntryPath].
  */
+@Serializable
 data class ChapterBlock(
     val text: String = "",
     val spans: List<InlineStyleSpan> = emptyList(),
@@ -93,6 +99,7 @@ data class ChapterBlock(
 /**
  * A single chapter or section in a reflowable book.
  */
+@Serializable
 data class BookChapter(
     val index: Int,
     val title: String,

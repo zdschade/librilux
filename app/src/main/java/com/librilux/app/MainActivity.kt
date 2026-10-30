@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +37,26 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            var destination by remember { mutableStateOf<AppDestination>(AppDestination.Library) }
+            // Touch LibraryViewModel eagerly on startup so its StateFlow (SharingStarted.Eagerly)
+            // warms the cached library snapshot & preloads the most recent book in the background
+            remember { libraryViewModel.uiState }
+
+            val startupBookId = remember { readerViewModel.preferences.getStartupReaderBookId() }
+            var destination by remember {
+                mutableStateOf<AppDestination>(
+                    if (startupBookId != null) AppDestination.Reader(startupBookId) else AppDestination.Library
+                )
+            }
+
+            remember(startupBookId) {
+                if (startupBookId != null) {
+                    readerViewModel.openBookByIdOnStartup(
+                        bookId = startupBookId,
+                        onMissingBook = { destination = AppDestination.Library }
+                    )
+                }
+                true
+            }
 
             when (destination) {
                 is AppDestination.Reader -> {
@@ -46,6 +66,7 @@ class MainActivity : ComponentActivity() {
                         uiState = readerState,
                         viewModel = readerViewModel,
                         onBackToLibrary = {
+                            readerViewModel.onExitReaderToLibrary()
                             destination = AppDestination.Library
                         },
                         onOpenNextBookInSeries = { nextBook ->

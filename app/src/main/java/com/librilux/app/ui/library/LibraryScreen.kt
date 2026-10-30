@@ -240,7 +240,7 @@ fun LibraryScreen(
                     uiState.displayedBooks.isEmpty()
                 }
 
-                if (isEmpty) {
+                if (isEmpty && !uiState.isInitialLoading) {
                     EmptyLibraryState(
                         hasStorageFolder = !uiState.libraryTreeUri.isNullOrBlank(),
                         hasSearchOrFilter = uiState.searchQuery.isNotEmpty() || uiState.selectedShelfId != null,
@@ -251,7 +251,7 @@ fun LibraryScreen(
                         },
                         onOpenOpds = onOpenOpdsCatalog
                     )
-                } else if (uiState.groupBySeries) {
+                } else if (!isEmpty && uiState.groupBySeries) {
                     GroupedSeriesAndBooksViewport(
                         uiState = uiState,
                         onOpenSeries = viewModel::openSeriesGroup,

@@ -1,13 +1,14 @@
 package com.librilux.app.domain
 
-import android.graphics.Typeface
-import android.text.Layout
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.StaticLayout
-import android.text.TextPaint
-import android.text.style.StyleSpan
-import android.text.style.TypefaceSpan
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.domain.model.BookChapter
 import com.librilux.app.domain.model.BookItem
@@ -15,7 +16,6 @@ import com.librilux.app.domain.model.ChapterBlock
 import com.librilux.app.domain.model.InBookSearchResult
 import com.librilux.app.domain.model.InlineStyleSpan
 import com.librilux.app.domain.model.ReaderFontFamily
-import com.librilux.app.domain.model.ReaderFontWeight
 import com.librilux.app.domain.model.ReaderSettings
 import com.librilux.app.domain.model.RichTextStyles
 import kotlin.math.floor
@@ -24,8 +24,9 @@ import kotlin.math.min
 
 /**
  * Represents a paragraph (or sliced paragraph continuation, or embedded image) rendered on a page,
- * preserving its original [paragraphIndex] and [charStartInParagraph] within its [BookChapter]
- * so highlights, bookmarks, and search results stay synced across Paged and Infinite Scroll modes.
+ * preserving its original [paragraphIndex], [charStartInParagraph], and chapter-wide character
+ * range `[charStartInChapter, charEndInChapter)` so highlights (including cross-page highlights!),
+ * bookmarks, and search results stay synced across Paged and Infinite Scroll modes.
  */
 data class PageParagraph(
     val chapterIndex: Int,
@@ -33,6 +34,8 @@ data class PageParagraph(
     val text: String,
     val spans: List<InlineStyleSpan> = emptyList(),
     val charStartInParagraph: Int = 0,
+    val charStartInChapter: Int = 0,
+    val charEndInChapter: Int = text.length,
     val imageEntryPath: String? = null,
     val imageAspectRatio: Float = 0.75f,
     val isChapterTitle: Boolean = false,
@@ -54,75 +57,72 @@ data class ReaderPage(
     val totalPagesInChapter: Int,
     val startParagraphIndex: Int,
     val endParagraphIndex: Int,
+    val startCharInChapter: Int = 0,
+    val endCharInChapter: Int = 0,
     val paragraphs: List<PageParagraph>
 )
 
 object ReaderPaginator {
 
     /**
-     * Dynamically paginates [chapters] into full-height [ReaderPage]s based on [settings]
-     * and exact viewport dimensions (`viewportWidthDp`, `viewportHeightDp`, `density`, `fontScale`).
-     *
-     * Uses Android's native [StaticLayout] text measurement when running on device (with a fast
-     * proportional word-wrap fallback in JVM unit tests) and slices paragraphs at exact line
-     * boundaries so every page fills the full screen height dynamically.
+     * Pixel-accurate dynamic paginator powered by Compose's own [TextMeasurer].
+     * Measures every paragraph using the exact [TextStyle] and pixel width (`usableWidthPx`)
+     * that Compose renders on screen, and slices paragraphs at the exact last fitting line
+     * (`layout.getLineBottom(lineIdx) <= remainingPx`) so every page fills the full screen height.
      */
-    fun paginate(
+    fun paginateWithMeasurer(
         chapters: List<BookChapter>,
-        settings: ReaderSettings,
-        viewportWidthDp: Int = 380,
-        viewportHeightDp: Int = 680,
-        density: Float = 2.75f,
-        fontScale: Float = 1.0f
+        textMeasurer: TextMeasurer,
+        bodyFirstLineStyle: TextStyle,
+        bodyContinuationStyle: TextStyle,
+        headingStyle: TextStyle,
+        subheadingStyle: TextStyle,
+        usableWidthPx: Int,
+        usableHeightPx: Int,
+        paraGapPx: Int,
+        headingBottomPadPx: Int,
+        exactChapterIndices: Set<Int>? = null
     ): List<ReaderPage> {
-        if (chapters.isEmpty()) return emptyList()
+        if (chapters.isEmpty() || usableWidthPx <= 50 || usableHeightPx <= 50) return emptyList()
 
-        val usableWidthDp = (viewportWidthDp - settings.horizontalMarginDp * 2).coerceAtLeast(180).toFloat()
-        // Top padding is 12dp and bottom status strip is 24dp -> 36dp total chrome
-        val usableHeightDp = (viewportHeightDp - 40).coerceAtLeast(240).toFloat()
-
-        val lineHeightDp = (settings.fontSizeSp * settings.lineHeightMultiplier * fontScale).coerceAtLeast(14f)
-        val headingLineHeightDp = (settings.fontSizeSp * 1.45f * fontScale).coerceAtLeast(18f)
-        val paraGapDp = settings.paragraphSpacingDp.toFloat().coerceAtLeast(0f)
-
-        val usableWidthPx = (usableWidthDp * density).toInt().coerceAtLeast(200)
-        val bodyTextPaint = createBodyTextPaint(settings, density, fontScale)
-
+        val widthConstraints = Constraints(maxWidth = usableWidthPx)
         val allPages = mutableListOf<ReaderPage>()
 
         for (chapter in chapters) {
+            if (exactChapterIndices != null && chapter.index !in exactChapterIndices) {
+                // Fast non-measuring pass for distant chapters during instant initial open
+                appendFastEstimatedChapterPages(chapter, allPages)
+                continue
+            }
             val chapterRawPages = mutableListOf<List<PageParagraph>>()
             var currentPageParas = mutableListOf<PageParagraph>()
-            var usedHeightDp = 0f
+            var usedHeightPx = 0
 
             fun flushPage() {
                 if (currentPageParas.isNotEmpty()) {
                     chapterRawPages.add(currentPageParas)
                     currentPageParas = mutableListOf()
-                    usedHeightDp = 0f
+                    usedHeightPx = 0
                 }
             }
 
-            // 1. Add chapter heading at top of first page of chapter
-            val headingLines = measureWrappedLineEnds(
-                text = chapter.title,
-                spans = emptyList(),
-                widthPx = usableWidthPx,
-                paint = bodyTextPaint,
-                fontSizeSp = settings.fontSizeSp * 1.25f * fontScale,
-                usableWidthDp = usableWidthDp,
-                fontFamily = settings.fontFamily
-            ).size.coerceAtLeast(1)
-
+            // 1. Measure & add chapter title at top of first page of chapter
+            val headingLayout = textMeasurer.measure(
+                text = AnnotatedString(chapter.title),
+                style = headingStyle,
+                constraints = widthConstraints
+            )
             currentPageParas.add(
                 PageParagraph(
                     chapterIndex = chapter.index,
                     paragraphIndex = 0,
                     text = chapter.title,
+                    charStartInChapter = 0,
+                    charEndInChapter = 0,
                     isChapterTitle = true
                 )
             )
-            usedHeightDp += headingLines * headingLineHeightDp + 8f + paraGapDp
+            usedHeightPx += headingLayout.size.height + headingBottomPadPx + paraGapPx
 
             val blocks = if (chapter.blocks.isNotEmpty()) {
                 chapter.blocks
@@ -130,17 +130,24 @@ object ReaderPaginator {
                 chapter.paragraphs.map { ChapterBlock(text = it) }
             }
 
+            var runningChapterCharOffset = 0
+
             for ((pIdx, block) in blocks.withIndex()) {
-                // Handle embedded image block
+                val blockBaseCharInChapter = runningChapterCharOffset
+                if (!block.isImage) {
+                    runningChapterCharOffset += block.text.length + 1
+                }
+
+                // Embedded image block
                 if (block.isImage) {
-                    val naturalImageHeightDp = (usableWidthDp / block.imageAspectRatio.coerceIn(0.3f, 3.5f))
-                        .coerceIn(90f, usableHeightDp * 0.78f)
-                    val requiredDp = naturalImageHeightDp + paraGapDp
-                    val remainingDp = usableHeightDp - usedHeightDp
+                    val safeAspect = block.imageAspectRatio.coerceIn(0.3f, 3.5f)
+                    val naturalImgHeightPx = (usableWidthPx.toFloat() / safeAspect).toInt()
+                        .coerceIn(usableHeightPx / 6, (usableHeightPx * 0.76f).toInt())
+                    val remainingPx = usableHeightPx - usedHeightPx
 
                     if (currentPageParas.isNotEmpty() &&
                         !currentPageParas.all { it.isChapterTitle } &&
-                        remainingDp < min(requiredDp, usableHeightDp * 0.45f)
+                        remainingPx < min(naturalImgHeightPx + paraGapPx, (usableHeightPx * 0.42f).toInt())
                     ) {
                         flushPage()
                     }
@@ -150,12 +157,14 @@ object ReaderPaginator {
                             chapterIndex = chapter.index,
                             paragraphIndex = pIdx,
                             text = "",
+                            charStartInChapter = blockBaseCharInChapter,
+                            charEndInChapter = blockBaseCharInChapter,
                             imageEntryPath = block.imageEntryPath,
                             imageAspectRatio = block.imageAspectRatio
                         )
                     )
-                    usedHeightDp += requiredDp
-                    if (usedHeightDp >= usableHeightDp - lineHeightDp) {
+                    usedHeightPx += naturalImgHeightPx + paraGapPx
+                    if (usedHeightPx >= usableHeightPx - paraGapPx * 2) {
                         flushPage()
                     }
                     continue
@@ -169,28 +178,30 @@ object ReaderPaginator {
                     continue
                 }
 
-                // Slice and pack this paragraph across one or more pages so pages fill the full height
                 var sliceOffsetInPara = 0
                 var remainingText = fullText
                 var remainingSpans = block.spans
 
                 while (remainingText.isNotEmpty()) {
-                    val lineEnds = measureWrappedLineEnds(
-                        text = remainingText,
-                        spans = remainingSpans,
-                        widthPx = usableWidthPx,
-                        paint = bodyTextPaint,
-                        fontSizeSp = settings.fontSizeSp * fontScale,
-                        usableWidthDp = usableWidthDp,
-                        fontFamily = settings.fontFamily
-                    )
-                    val totalLines = lineEnds.size.coerceAtLeast(1)
-                    val itemLineHeightDp = if (block.isSubheading) headingLineHeightDp else lineHeightDp
-                    val remainingDp = usableHeightDp - usedHeightDp
-                    val fittingLines = floor((remainingDp + 2f) / itemLineHeightDp).toInt()
+                    val isContinuation = sliceOffsetInPara > 0
+                    val activeStyle = when {
+                        block.isSubheading -> subheadingStyle
+                        isContinuation -> bodyContinuationStyle
+                        else -> bodyFirstLineStyle
+                    }
 
-                    if (totalLines <= fittingLines) {
+                    val measuredAnnotated = buildMeasuredAnnotatedString(remainingText, remainingSpans)
+                    val layout = textMeasurer.measure(
+                        text = measuredAnnotated,
+                        style = activeStyle,
+                        constraints = widthConstraints
+                    )
+
+                    val remainingPx = usableHeightPx - usedHeightPx
+
+                    if (layout.size.height <= remainingPx) {
                         // Entire remaining paragraph fits on the current page
+                        val startInChap = blockBaseCharInChapter + sliceOffsetInPara
                         currentPageParas.add(
                             PageParagraph(
                                 chapterIndex = chapter.index,
@@ -198,22 +209,35 @@ object ReaderPaginator {
                                 text = remainingText,
                                 spans = remainingSpans,
                                 charStartInParagraph = sliceOffsetInPara,
+                                charStartInChapter = startInChap,
+                                charEndInChapter = startInChap + remainingText.length,
                                 isSubheading = block.isSubheading,
-                                isContinuationFromPreviousPage = sliceOffsetInPara > 0,
+                                isContinuationFromPreviousPage = isContinuation,
                                 continuesOnNextPage = false
                             )
                         )
-                        usedHeightDp += totalLines * itemLineHeightDp + paraGapDp
+                        usedHeightPx += layout.size.height + paraGapPx
                         break
-                    } else if (fittingLines >= 1 && !block.isSubheading && totalLines >= 2) {
-                        // Fit `fittingLines` lines on the bottom of the current page and carry the rest to next page
-                        val safeFitLines = fittingLines.coerceIn(1, totalLines - 1)
-                        val splitCharIdx = lineEnds[safeFitLines - 1].coerceIn(1, remainingText.length)
-                        val firstPartRaw = remainingText.substring(0, splitCharIdx)
-                        val firstPartTrimmed = firstPartRaw.trimEnd()
+                    }
+
+                    // Find the last line that fits in `remainingPx`
+                    var lastFitLine = -1
+                    for (lineIdx in 0 until layout.lineCount) {
+                        if (layout.getLineBottom(lineIdx) <= remainingPx + 2f) {
+                            lastFitLine = lineIdx
+                        } else {
+                            break
+                        }
+                    }
+
+                    if (lastFitLine >= 0 && !block.isSubheading && lastFitLine < layout.lineCount - 1) {
+                        val splitCharIdx = layout.getLineEnd(lastFitLine, visibleEnd = false)
+                            .coerceIn(1, remainingText.length)
+                        val firstPartTrimmed = remainingText.substring(0, splitCharIdx).trimEnd()
 
                         if (firstPartTrimmed.isNotEmpty() && splitCharIdx < remainingText.length) {
                             val firstSpans = sliceSpans(remainingSpans, 0, firstPartTrimmed.length)
+                            val startInChap = blockBaseCharInChapter + sliceOffsetInPara
                             currentPageParas.add(
                                 PageParagraph(
                                     chapterIndex = chapter.index,
@@ -221,18 +245,20 @@ object ReaderPaginator {
                                     text = firstPartTrimmed,
                                     spans = firstSpans,
                                     charStartInParagraph = sliceOffsetInPara,
+                                    charStartInChapter = startInChap,
+                                    charEndInChapter = startInChap + firstPartTrimmed.length,
                                     isSubheading = false,
-                                    isContinuationFromPreviousPage = sliceOffsetInPara > 0,
+                                    isContinuationFromPreviousPage = isContinuation,
                                     continuesOnNextPage = true
                                 )
                             )
                             flushPage()
 
-                            // Advance past any leading spaces on the continuation
                             var nextStart = splitCharIdx
                             while (nextStart < remainingText.length && remainingText[nextStart].isWhitespace()) {
                                 nextStart++
                             }
+                            if (nextStart >= remainingText.length) break
                             remainingSpans = sliceSpans(remainingSpans, nextStart, remainingText.length)
                             remainingText = remainingText.substring(nextStart)
                             sliceOffsetInPara += nextStart
@@ -240,17 +266,25 @@ object ReaderPaginator {
                         }
                     }
 
-                    // Otherwise, if current page already has content, flush it and retry on fresh page
+                    // No lines fit in remaining space: flush current page if non-empty and retry on fresh page
                     if (currentPageParas.isNotEmpty() && !currentPageParas.all { it.isChapterTitle }) {
                         flushPage()
                     } else {
-                        // Page is empty (or only has chapter title) and paragraph is still taller than page:
-                        // Force-split at max lines per page
-                        val maxPageLines = floor(usableHeightDp / itemLineHeightDp).toInt().coerceAtLeast(4)
-                        val splitLine = min(maxPageLines, totalLines - 1).coerceAtLeast(1)
-                        val splitCharIdx = lineEnds[splitLine - 1].coerceIn(1, remainingText.length)
+                        // Fresh page and single paragraph is still taller than full screen: slice at last line fitting full page
+                        var pageFitLine = 0
+                        for (lineIdx in 0 until layout.lineCount) {
+                            if (layout.getLineBottom(lineIdx) <= usableHeightPx) {
+                                pageFitLine = lineIdx
+                            } else {
+                                break
+                            }
+                        }
+                        val safeLine = min(pageFitLine, (layout.lineCount - 2).coerceAtLeast(0))
+                        val splitCharIdx = layout.getLineEnd(safeLine, visibleEnd = false)
+                            .coerceIn(1, remainingText.length)
                         val chunkText = remainingText.substring(0, splitCharIdx).trimEnd()
                         val chunkSpans = sliceSpans(remainingSpans, 0, chunkText.length)
+                        val startInChap = blockBaseCharInChapter + sliceOffsetInPara
 
                         currentPageParas.add(
                             PageParagraph(
@@ -259,8 +293,10 @@ object ReaderPaginator {
                                 text = chunkText,
                                 spans = chunkSpans,
                                 charStartInParagraph = sliceOffsetInPara,
+                                charStartInChapter = startInChap,
+                                charEndInChapter = startInChap + chunkText.length,
                                 isSubheading = block.isSubheading,
-                                isContinuationFromPreviousPage = sliceOffsetInPara > 0,
+                                isContinuationFromPreviousPage = isContinuation,
                                 continuesOnNextPage = splitCharIdx < remainingText.length
                             )
                         )
@@ -285,6 +321,8 @@ object ReaderPaginator {
                 val nonTitleParas = pageParas.filter { !it.isChapterTitle }
                 val startP = nonTitleParas.firstOrNull()?.paragraphIndex ?: 0
                 val endP = nonTitleParas.lastOrNull()?.paragraphIndex ?: startP
+                val startChar = nonTitleParas.firstOrNull()?.charStartInChapter ?: 0
+                val endChar = nonTitleParas.lastOrNull()?.charEndInChapter ?: startChar
 
                 allPages.add(
                     ReaderPage(
@@ -295,6 +333,8 @@ object ReaderPaginator {
                         totalPagesInChapter = totalInChapter,
                         startParagraphIndex = startP,
                         endParagraphIndex = endP,
+                        startCharInChapter = startChar,
+                        endCharInChapter = endChar,
                         paragraphs = pageParas
                     )
                 )
@@ -304,112 +344,331 @@ object ReaderPaginator {
         return allPages
     }
 
-    internal fun sliceSpans(
-        spans: List<InlineStyleSpan>,
-        sliceStart: Int,
-        sliceEnd: Int
-    ): List<InlineStyleSpan> {
-        if (spans.isEmpty() || sliceEnd <= sliceStart) return emptyList()
-        val len = sliceEnd - sliceStart
-        return spans.mapNotNull { sp ->
-            val s = (sp.start - sliceStart).coerceIn(0, len)
-            val e = (sp.end - sliceStart).coerceIn(0, len)
-            if (e > s && sp.styleFlags != 0) InlineStyleSpan(s, e, sp.styleFlags) else null
+    private fun appendFastEstimatedChapterPages(
+        chapter: BookChapter,
+        allPages: MutableList<ReaderPage>
+    ) {
+        val blocks = if (chapter.blocks.isNotEmpty()) {
+            chapter.blocks
+        } else {
+            chapter.paragraphs.map { ChapterBlock(text = it) }
+        }
+        val chapterRawPages = mutableListOf<List<PageParagraph>>()
+        var currentParas = mutableListOf<PageParagraph>()
+        var charBudget = 0
+        var runningCharOffset = 0
+
+        currentParas.add(
+            PageParagraph(
+                chapterIndex = chapter.index,
+                paragraphIndex = 0,
+                text = chapter.title,
+                isChapterTitle = true
+            )
+        )
+
+        for ((pIdx, block) in blocks.withIndex()) {
+            val startInChap = runningCharOffset
+            if (!block.isImage) {
+                runningCharOffset += block.text.length + 1
+            }
+            if (!block.isImage && block.text.isBlank()) continue
+            if (!block.isImage && pIdx == 0 && block.text.equals(chapter.title, ignoreCase = true)) continue
+
+            val cost = if (block.isImage) 900 else block.text.length.coerceAtLeast(80)
+            if (charBudget + cost > 1550 && currentParas.any { !it.isChapterTitle }) {
+                chapterRawPages.add(currentParas)
+                currentParas = mutableListOf()
+                charBudget = 0
+            }
+            currentParas.add(
+                PageParagraph(
+                    chapterIndex = chapter.index,
+                    paragraphIndex = pIdx,
+                    text = block.text,
+                    spans = block.spans,
+                    charStartInChapter = startInChap,
+                    charEndInChapter = startInChap + block.text.length,
+                    imageEntryPath = block.imageEntryPath,
+                    imageAspectRatio = block.imageAspectRatio,
+                    isSubheading = block.isSubheading
+                )
+            )
+            charBudget += cost
+        }
+        if (currentParas.isNotEmpty()) {
+            chapterRawPages.add(currentParas)
+        }
+
+        val totalInChapter = chapterRawPages.size.coerceAtLeast(1)
+        for ((pageIdxInChap, pageParas) in chapterRawPages.withIndex()) {
+            val nonTitle = pageParas.filter { !it.isChapterTitle }
+            val startP = nonTitle.firstOrNull()?.paragraphIndex ?: 0
+            val endP = nonTitle.lastOrNull()?.paragraphIndex ?: startP
+            val startChar = nonTitle.firstOrNull()?.charStartInChapter ?: 0
+            val endChar = nonTitle.lastOrNull()?.charEndInChapter ?: startChar
+            allPages.add(
+                ReaderPage(
+                    globalPageIndex = allPages.size,
+                    chapterIndex = chapter.index,
+                    chapterTitle = chapter.title,
+                    pageInChapter = pageIdxInChap + 1,
+                    totalPagesInChapter = totalInChapter,
+                    startParagraphIndex = startP,
+                    endParagraphIndex = endP,
+                    startCharInChapter = startChar,
+                    endCharInChapter = endChar,
+                    paragraphs = pageParas
+                )
+            )
         }
     }
 
-    private fun createBodyTextPaint(
-        settings: ReaderSettings,
-        density: Float,
-        fontScale: Float
-    ): TextPaint? {
-        return runCatching {
-            val baseTypeface = when (settings.fontFamily) {
-                ReaderFontFamily.SERIF -> Typeface.SERIF
-                ReaderFontFamily.SANS_SERIF -> Typeface.SANS_SERIF
-                ReaderFontFamily.MONOSPACE -> Typeface.MONOSPACE
+    private fun buildMeasuredAnnotatedString(
+        text: String,
+        spans: List<InlineStyleSpan>
+    ): AnnotatedString {
+        if (spans.isEmpty()) return AnnotatedString(text)
+        return buildAnnotatedString {
+            append(text)
+            for (sp in spans) {
+                val s = sp.start.coerceIn(0, text.length)
+                val e = sp.end.coerceIn(0, text.length)
+                if (e <= s) continue
+                val flags = sp.styleFlags
+                addStyle(
+                    style = SpanStyle(
+                        fontWeight = if ((flags and RichTextStyles.BOLD) != 0) FontWeight.Bold else null,
+                        fontStyle = if ((flags and RichTextStyles.ITALIC) != 0) FontStyle.Italic else null,
+                        fontFamily = if ((flags and RichTextStyles.MONOSPACE) != 0) FontFamily.Monospace else null
+                    ),
+                    start = s,
+                    end = e
+                )
             }
-            val style = when (settings.fontWeight) {
-                ReaderFontWeight.REGULAR -> Typeface.NORMAL
-                ReaderFontWeight.MEDIUM, ReaderFontWeight.BOLD -> Typeface.BOLD
-            }
-            val paint = TextPaint().apply {
-                isAntiAlias = true
-                typeface = Typeface.create(baseTypeface, style)
-                textSize = settings.fontSizeSp * density * fontScale
-            }
-            // Verify real Android runtime (in JVM unit tests measureText returns 0f)
-            if (paint.measureText("MMMM") <= 0f) null else paint
-        }.getOrNull()
+        }
     }
 
     /**
-     * Returns the list of exclusive character end indices for each wrapped line of [text].
-     * Uses Android's C++-backed [StaticLayout] on device for exact font & span measurement,
-     * with a proportional word-wrapping fallback in JVM unit tests.
+     * Fallback heuristic paginator used before Compose measures the viewport or in JVM unit tests.
      */
-    private fun measureWrappedLineEnds(
-        text: String,
-        spans: List<InlineStyleSpan>,
-        widthPx: Int,
-        paint: TextPaint?,
-        fontSizeSp: Float,
-        usableWidthDp: Float,
-        fontFamily: ReaderFontFamily
-    ): IntArray {
-        if (text.isEmpty()) return intArrayOf(0)
+    fun paginate(
+        chapters: List<BookChapter>,
+        settings: ReaderSettings,
+        viewportWidthDp: Int = 380,
+        viewportHeightDp: Int = 680
+    ): List<ReaderPage> {
+        if (chapters.isEmpty()) return emptyList()
 
-        if (paint != null) {
-            runCatching {
-                val charSeq: CharSequence = if (spans.isEmpty()) {
-                    text
-                } else {
-                    SpannableString(text).apply {
-                        for (sp in spans) {
-                            val s = sp.start.coerceIn(0, text.length)
-                            val e = sp.end.coerceIn(0, text.length)
-                            if (e > s) {
-                                val isBold = (sp.styleFlags and RichTextStyles.BOLD) != 0
-                                val isItalic = (sp.styleFlags and RichTextStyles.ITALIC) != 0
-                                if (isBold && isItalic) {
-                                    setSpan(StyleSpan(Typeface.BOLD_ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                                } else if (isBold) {
-                                    setSpan(StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                                } else if (isItalic) {
-                                    setSpan(StyleSpan(Typeface.ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                                }
-                                if ((sp.styleFlags and RichTextStyles.MONOSPACE) != 0) {
-                                    setSpan(TypefaceSpan("monospace"), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                                }
+        val usableWidthDp = (viewportWidthDp - settings.horizontalMarginDp * 2).coerceAtLeast(180).toFloat()
+        val usableHeightDp = (viewportHeightDp - 36).coerceAtLeast(240).toFloat()
+        val lineHeightDp = (settings.fontSizeSp * settings.lineHeightMultiplier).coerceAtLeast(14f)
+        val paraGapDp = settings.paragraphSpacingDp.toFloat().coerceAtLeast(0f)
+
+        val charWidthFactor = when (settings.fontFamily) {
+            ReaderFontFamily.MONOSPACE -> 0.55f
+            ReaderFontFamily.SERIF -> 0.42f
+            ReaderFontFamily.SANS_SERIF -> 0.43f
+        }
+        val avgCharDp = (settings.fontSizeSp * charWidthFactor).coerceAtLeast(5f)
+        val maxCharsPerLine = (usableWidthDp / avgCharDp).toInt().coerceAtLeast(24)
+
+        val allPages = mutableListOf<ReaderPage>()
+
+        for (chapter in chapters) {
+            val chapterRawPages = mutableListOf<List<PageParagraph>>()
+            var currentPageParas = mutableListOf<PageParagraph>()
+            var usedHeightDp = 0f
+
+            fun flushPage() {
+                if (currentPageParas.isNotEmpty()) {
+                    chapterRawPages.add(currentPageParas)
+                    currentPageParas = mutableListOf()
+                    usedHeightDp = 0f
+                }
+            }
+
+            currentPageParas.add(
+                PageParagraph(
+                    chapterIndex = chapter.index,
+                    paragraphIndex = 0,
+                    text = chapter.title,
+                    isChapterTitle = true
+                )
+            )
+            usedHeightDp += lineHeightDp * 1.6f + paraGapDp
+
+            val blocks = if (chapter.blocks.isNotEmpty()) {
+                chapter.blocks
+            } else {
+                chapter.paragraphs.map { ChapterBlock(text = it) }
+            }
+
+            var runningChapterCharOffset = 0
+
+            for ((pIdx, block) in blocks.withIndex()) {
+                val blockBaseCharInChapter = runningChapterCharOffset
+                if (!block.isImage) {
+                    runningChapterCharOffset += block.text.length + 1
+                }
+
+                if (block.isImage) {
+                    val imgHeightDp = (usableWidthDp / block.imageAspectRatio.coerceIn(0.3f, 3.5f))
+                        .coerceIn(90f, usableHeightDp * 0.76f)
+                    if (currentPageParas.isNotEmpty() &&
+                        !currentPageParas.all { it.isChapterTitle } &&
+                        usableHeightDp - usedHeightDp < imgHeightDp
+                    ) {
+                        flushPage()
+                    }
+                    currentPageParas.add(
+                        PageParagraph(
+                            chapterIndex = chapter.index,
+                            paragraphIndex = pIdx,
+                            text = "",
+                            charStartInChapter = blockBaseCharInChapter,
+                            charEndInChapter = blockBaseCharInChapter,
+                            imageEntryPath = block.imageEntryPath,
+                            imageAspectRatio = block.imageAspectRatio
+                        )
+                    )
+                    usedHeightDp += imgHeightDp + paraGapDp
+                    continue
+                }
+
+                val fullText = block.text
+                if (fullText.isBlank()) continue
+                if (pIdx == 0 && fullText.equals(chapter.title, ignoreCase = true)) continue
+
+                var sliceOffsetInPara = 0
+                var remainingText = fullText
+                var remainingSpans = block.spans
+
+                while (remainingText.isNotEmpty()) {
+                    val lineEnds = wrapLinesHeuristic(remainingText, maxCharsPerLine)
+                    val totalLines = lineEnds.size.coerceAtLeast(1)
+                    val remainingDp = usableHeightDp - usedHeightDp
+                    val fittingLines = floor((remainingDp + 2f) / lineHeightDp).toInt()
+
+                    if (totalLines <= fittingLines) {
+                        val startInChap = blockBaseCharInChapter + sliceOffsetInPara
+                        currentPageParas.add(
+                            PageParagraph(
+                                chapterIndex = chapter.index,
+                                paragraphIndex = pIdx,
+                                text = remainingText,
+                                spans = remainingSpans,
+                                charStartInParagraph = sliceOffsetInPara,
+                                charStartInChapter = startInChap,
+                                charEndInChapter = startInChap + remainingText.length,
+                                isSubheading = block.isSubheading,
+                                isContinuationFromPreviousPage = sliceOffsetInPara > 0,
+                                continuesOnNextPage = false
+                            )
+                        )
+                        usedHeightDp += totalLines * lineHeightDp + paraGapDp
+                        break
+                    } else if (fittingLines >= 1 && !block.isSubheading && totalLines >= 2) {
+                        val safeFitLines = fittingLines.coerceIn(1, totalLines - 1)
+                        val splitCharIdx = lineEnds[safeFitLines - 1].coerceIn(1, remainingText.length)
+                        val firstPartTrimmed = remainingText.substring(0, splitCharIdx).trimEnd()
+                        if (firstPartTrimmed.isNotEmpty() && splitCharIdx < remainingText.length) {
+                            val firstSpans = sliceSpans(remainingSpans, 0, firstPartTrimmed.length)
+                            val startInChap = blockBaseCharInChapter + sliceOffsetInPara
+                            currentPageParas.add(
+                                PageParagraph(
+                                    chapterIndex = chapter.index,
+                                    paragraphIndex = pIdx,
+                                    text = firstPartTrimmed,
+                                    spans = firstSpans,
+                                    charStartInParagraph = sliceOffsetInPara,
+                                    charStartInChapter = startInChap,
+                                    charEndInChapter = startInChap + firstPartTrimmed.length,
+                                    isContinuationFromPreviousPage = sliceOffsetInPara > 0,
+                                    continuesOnNextPage = true
+                                )
+                            )
+                            flushPage()
+                            var nextStart = splitCharIdx
+                            while (nextStart < remainingText.length && remainingText[nextStart].isWhitespace()) {
+                                nextStart++
                             }
+                            if (nextStart >= remainingText.length) break
+                            remainingSpans = sliceSpans(remainingSpans, nextStart, remainingText.length)
+                            remainingText = remainingText.substring(nextStart)
+                            sliceOffsetInPara += nextStart
+                            continue
                         }
                     }
-                }
 
-                val layout = StaticLayout.Builder
-                    .obtain(charSeq, 0, charSeq.length, paint, widthPx)
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                    .setIncludePad(false)
-                    .build()
+                    if (currentPageParas.isNotEmpty() && !currentPageParas.all { it.isChapterTitle }) {
+                        flushPage()
+                    } else {
+                        val maxPageLines = floor(usableHeightDp / lineHeightDp).toInt().coerceAtLeast(4)
+                        val splitLine = min(maxPageLines, totalLines - 1).coerceAtLeast(1)
+                        val splitCharIdx = lineEnds[splitLine - 1].coerceIn(1, remainingText.length)
+                        val chunkText = remainingText.substring(0, splitCharIdx).trimEnd()
+                        val chunkSpans = sliceSpans(remainingSpans, 0, chunkText.length)
+                        val startInChap = blockBaseCharInChapter + sliceOffsetInPara
 
-                val count = layout.lineCount.coerceAtLeast(1)
-                val ends = IntArray(count)
-                for (i in 0 until count) {
-                    ends[i] = layout.getLineEnd(i)
+                        currentPageParas.add(
+                            PageParagraph(
+                                chapterIndex = chapter.index,
+                                paragraphIndex = pIdx,
+                                text = chunkText,
+                                spans = chunkSpans,
+                                charStartInParagraph = sliceOffsetInPara,
+                                charStartInChapter = startInChap,
+                                charEndInChapter = startInChap + chunkText.length,
+                                isSubheading = block.isSubheading,
+                                isContinuationFromPreviousPage = sliceOffsetInPara > 0,
+                                continuesOnNextPage = splitCharIdx < remainingText.length
+                            )
+                        )
+                        flushPage()
+                        var nextStart = splitCharIdx
+                        while (nextStart < remainingText.length && remainingText[nextStart].isWhitespace()) {
+                            nextStart++
+                        }
+                        if (nextStart >= remainingText.length) break
+                        remainingSpans = sliceSpans(remainingSpans, nextStart, remainingText.length)
+                        remainingText = remainingText.substring(nextStart)
+                        sliceOffsetInPara += nextStart
+                    }
                 }
-                if (ends[count - 1] > 0) return ends
+            }
+
+            flushPage()
+
+            val totalInChapter = chapterRawPages.size.coerceAtLeast(1)
+            for ((pageIdxInChap, pageParas) in chapterRawPages.withIndex()) {
+                val nonTitleParas = pageParas.filter { !it.isChapterTitle }
+                val startP = nonTitleParas.firstOrNull()?.paragraphIndex ?: 0
+                val endP = nonTitleParas.lastOrNull()?.paragraphIndex ?: startP
+                val startChar = nonTitleParas.firstOrNull()?.charStartInChapter ?: 0
+                val endChar = nonTitleParas.lastOrNull()?.charEndInChapter ?: startChar
+
+                allPages.add(
+                    ReaderPage(
+                        globalPageIndex = allPages.size,
+                        chapterIndex = chapter.index,
+                        chapterTitle = chapter.title,
+                        pageInChapter = pageIdxInChap + 1,
+                        totalPagesInChapter = totalInChapter,
+                        startParagraphIndex = startP,
+                        endParagraphIndex = endP,
+                        startCharInChapter = startChar,
+                        endCharInChapter = endChar,
+                        paragraphs = pageParas
+                    )
+                )
             }
         }
 
-        // Proportional word-wrap fallback (used in JVM unit tests where StaticLayout is stubbed)
-        val charWidthFactor = when (fontFamily) {
-            ReaderFontFamily.MONOSPACE -> 0.56f
-            ReaderFontFamily.SERIF -> 0.43f
-            ReaderFontFamily.SANS_SERIF -> 0.44f
-        }
-        val avgCharDp = (fontSizeSp * charWidthFactor).coerceAtLeast(5f)
-        val maxCharsPerLine = (usableWidthDp / avgCharDp).toInt().coerceAtLeast(24)
+        return allPages
+    }
 
+    private fun wrapLinesHeuristic(text: String, maxCharsPerLine: Int): IntArray {
         val lineEnds = mutableListOf<Int>()
         var lineStart = 0
         val len = text.length
@@ -431,6 +690,20 @@ object ReaderPaginator {
         return if (lineEnds.isEmpty()) intArrayOf(len) else lineEnds.toIntArray()
     }
 
+    internal fun sliceSpans(
+        spans: List<InlineStyleSpan>,
+        sliceStart: Int,
+        sliceEnd: Int
+    ): List<InlineStyleSpan> {
+        if (spans.isEmpty() || sliceEnd <= sliceStart) return emptyList()
+        val len = sliceEnd - sliceStart
+        return spans.mapNotNull { sp ->
+            val s = (sp.start - sliceStart).coerceIn(0, len)
+            val e = (sp.end - sliceStart).coerceIn(0, len)
+            if (e > s && sp.styleFlags != 0) InlineStyleSpan(s, e, sp.styleFlags) else null
+        }
+    }
+
     /**
      * Finds the [ReaderPage] index matching a given `(chapterIndex, paragraphIndex)`.
      */
@@ -450,6 +723,25 @@ object ReaderPaginator {
         if (firstInChapter >= 0) return firstInChapter
 
         return 0
+    }
+
+    /**
+     * Builds the full concatenated text of a [BookChapter] (with `\n` between blocks) so that
+     * character offsets `charStartInChapter..charEndInChapter` map 1:1 across page boundaries.
+     */
+    fun buildChapterFullText(chapter: BookChapter): String {
+        val blocks = if (chapter.blocks.isNotEmpty()) {
+            chapter.blocks
+        } else {
+            chapter.paragraphs.map { ChapterBlock(text = it) }
+        }
+        val sb = StringBuilder(chapter.totalChars + blocks.size + 16)
+        for (block in blocks) {
+            if (!block.isImage) {
+                sb.append(block.text).append('\n')
+            }
+        }
+        return sb.toString()
     }
 
     /**

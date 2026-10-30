@@ -208,7 +208,7 @@ fun SettingsStagePlaceholderScreen(
             DotMatrixDivider()
 
             Text(
-                text = "Data export/import and scheduled backups will be added in Stage 3.",
+                text = "Whole-app settings (including 'Reopen last read book on startup' toggle), data export/import, and scheduled backups will be added in Stage 3.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inkMuted
             )

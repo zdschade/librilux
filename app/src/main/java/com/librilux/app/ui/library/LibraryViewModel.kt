@@ -10,6 +10,7 @@ import com.librilux.app.data.local.LibriluxDatabase
 import com.librilux.app.data.local.entity.ShelfEntity
 import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.data.storage.LibraryStorageManager
+import com.librilux.app.data.storage.RecentBookCache
 import com.librilux.app.domain.LibraryOrganizer
 import com.librilux.app.domain.model.BookItem
 import com.librilux.app.domain.model.LibraryViewMode
@@ -18,14 +19,17 @@ import com.librilux.app.domain.model.SeriesGroup
 import com.librilux.app.domain.model.Shelf
 import com.librilux.app.domain.model.SortField
 import com.librilux.app.domain.model.SortOrder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class LibraryUiState(
+    val isInitialLoading: Boolean = false,
     val libraryTreeUri: String? = null,
     val isDarkMode: Boolean = true,
     val viewMode: LibraryViewMode = LibraryViewMode.GRID,
@@ -159,6 +163,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             Shelf(id = entity.id, name = entity.name, bookCount = count, createdAt = entity.createdAt)
         }
 
+        // Persist snapshot in memory & SharedPreferences so subsequent Library renders are 0ms
+        preferences.saveCachedLibrarySnapshot(books = allBooks, shelves = shelves)
+
+        // Pre-warm the user's most recently read book in the background for instant resuming
+        val mostRecentBook = allBooks.filter { it.lastReadAt != null }
+            .maxByOrNull { it.lastReadAt ?: 0L }
+            ?: allBooks.firstOrNull()
+        if (mostRecentBook != null) {
+            RecentBookCache.preloadBookInBackground(getApplication(), mostRecentBook)
+        }
+
         val validSelectedShelfId = filterSort.selectedShelfId?.takeIf { id ->
             shelves.any { it.id == id }
         }
@@ -196,6 +211,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
 
         LibraryUiState(
+            isInitialLoading = false,
             libraryTreeUri = prefBundle.treeUri,
             isDarkMode = prefBundle.isDarkMode,
             viewMode = prefBundle.viewMode,
@@ -218,18 +234,63 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             statusBannerMessage = prefBundle.syncBundle.statusBannerMessage,
             ignoredFilesCount = prefBundle.syncBundle.ignoredCount
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.Default).stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = LibraryUiState(
+        started = SharingStarted.Eagerly,
+        initialValue = buildInitialStateFromCache()
+    )
+
+    private fun buildInitialStateFromCache(): LibraryUiState {
+        val sortField = preferences.sortField.value
+        val sortOrder = preferences.sortOrder.value
+        val groupBySeries = preferences.groupBySeries.value
+        val cached = preferences.loadCachedLibrarySnapshot()
+
+        if (cached == null) {
+            return LibraryUiState(
+                isInitialLoading = true,
+                libraryTreeUri = preferences.libraryTreeUri.value,
+                isDarkMode = preferences.isDarkMode.value,
+                viewMode = preferences.viewMode.value,
+                sortField = sortField,
+                sortOrder = sortOrder,
+                groupBySeries = groupBySeries
+            )
+        }
+
+        val sortedBooks = LibraryOrganizer.sortBooks(
+            books = cached.books,
+            sortField = sortField,
+            sortOrder = sortOrder
+        )
+        val grouped = LibraryOrganizer.buildSeriesGroupsAndStandalones(
+            filteredBooks = cached.books,
+            sortField = sortField,
+            sortOrder = sortOrder
+        )
+
+        val mostRecentBook = cached.books.filter { it.lastReadAt != null }
+            .maxByOrNull { it.lastReadAt ?: 0L }
+            ?: cached.books.firstOrNull()
+        if (mostRecentBook != null) {
+            RecentBookCache.preloadBookInBackground(getApplication(), mostRecentBook)
+        }
+
+        return LibraryUiState(
+            isInitialLoading = false,
             libraryTreeUri = preferences.libraryTreeUri.value,
             isDarkMode = preferences.isDarkMode.value,
             viewMode = preferences.viewMode.value,
-            sortField = preferences.sortField.value,
-            sortOrder = preferences.sortOrder.value,
-            groupBySeries = preferences.groupBySeries.value
+            sortField = sortField,
+            sortOrder = sortOrder,
+            groupBySeries = groupBySeries,
+            allBooksCount = cached.books.size,
+            displayedBooks = sortedBooks,
+            seriesGroups = grouped.seriesGroups,
+            standaloneBooksInGroupedMode = grouped.standaloneBooks,
+            shelves = cached.shelves
         )
-    )
+    }
 
     private data class PrefAndSyncBundle(
         val treeUri: String?,

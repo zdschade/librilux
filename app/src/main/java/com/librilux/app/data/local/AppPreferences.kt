@@ -3,11 +3,15 @@ package com.librilux.app.data.local
 import android.content.Context
 import android.content.SharedPreferences
 import com.librilux.app.domain.model.LibraryViewMode
+import com.librilux.app.domain.model.ReaderSettings
+import com.librilux.app.domain.model.ReaderThemeMode
 import com.librilux.app.domain.model.SortField
 import com.librilux.app.domain.model.SortOrder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /**
  * Lightweight preference store backed by Android [SharedPreferences] with reactive [StateFlow]
@@ -17,6 +21,11 @@ class AppPreferences(context: Context) {
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     private val _libraryTreeUri = MutableStateFlow(prefs.getString(KEY_LIBRARY_TREE_URI, null))
     val libraryTreeUri: StateFlow<String?> = _libraryTreeUri.asStateFlow()
@@ -48,6 +57,21 @@ class AppPreferences(context: Context) {
     private val _groupBySeries = MutableStateFlow(prefs.getBoolean(KEY_GROUP_BY_SERIES, false))
     val groupBySeries: StateFlow<Boolean> = _groupBySeries.asStateFlow()
 
+    private val _readerSettings = MutableStateFlow(loadReaderSettings())
+    val readerSettings: StateFlow<ReaderSettings> = _readerSettings.asStateFlow()
+
+    private fun loadReaderSettings(): ReaderSettings {
+        val raw = prefs.getString(KEY_READER_SETTINGS_JSON, null) ?: return ReaderSettings()
+        return runCatching { json.decodeFromString<ReaderSettings>(raw) }
+            .getOrDefault(ReaderSettings())
+    }
+
+    fun updateReaderSettings(transform: (ReaderSettings) -> ReaderSettings) {
+        val updated = transform(_readerSettings.value)
+        prefs.edit().putString(KEY_READER_SETTINGS_JSON, json.encodeToString(updated)).apply()
+        _readerSettings.value = updated
+    }
+
     fun setLibraryTreeUri(uriString: String?) {
         prefs.edit().putString(KEY_LIBRARY_TREE_URI, uriString).apply()
         _libraryTreeUri.value = uriString
@@ -56,6 +80,18 @@ class AppPreferences(context: Context) {
     fun setDarkMode(dark: Boolean) {
         prefs.edit().putBoolean(KEY_DARK_MODE, dark).apply()
         _isDarkMode.value = dark
+        updateReaderSettings { current ->
+            val nextTheme = if (dark) {
+                if (current.themeMode == ReaderThemeMode.LIGHT || current.themeMode == ReaderThemeMode.SEPIA) {
+                    ReaderThemeMode.DARK
+                } else current.themeMode
+            } else {
+                if (current.themeMode == ReaderThemeMode.DARK || current.themeMode == ReaderThemeMode.OLED) {
+                    ReaderThemeMode.LIGHT
+                } else current.themeMode
+            }
+            current.copy(themeMode = nextTheme)
+        }
     }
 
     fun setViewMode(mode: LibraryViewMode) {
@@ -86,6 +122,6 @@ class AppPreferences(context: Context) {
         private const val KEY_SORT_FIELD = "library_sort_field"
         private const val KEY_SORT_ORDER = "library_sort_order"
         private const val KEY_GROUP_BY_SERIES = "library_group_by_series"
+        private const val KEY_READER_SETTINGS_JSON = "reader_settings_json"
     }
 }
-

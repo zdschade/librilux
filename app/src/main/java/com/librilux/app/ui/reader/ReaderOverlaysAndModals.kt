@@ -1,0 +1,939 @@
+package com.librilux.app.ui.reader
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.librilux.app.data.local.entity.BookmarkEntity
+import com.librilux.app.data.local.entity.HighlightEntity
+import com.librilux.app.domain.model.BookChapter
+import com.librilux.app.domain.model.BookItem
+import com.librilux.app.domain.model.InBookSearchResult
+import com.librilux.app.domain.model.ReaderFontFamily
+import com.librilux.app.domain.model.ReaderFontWeight
+import com.librilux.app.domain.model.ReaderScrollMode
+import com.librilux.app.domain.model.ReaderSettings
+import com.librilux.app.domain.model.ReaderTextAlign
+import com.librilux.app.domain.model.ReaderThemeMode
+import com.librilux.app.ui.library.IndustrialTextField
+import com.librilux.app.ui.library.IndustrialToggleRow
+import com.librilux.app.ui.theme.DotMatrixDivider
+import com.librilux.app.ui.theme.IndustrialButton
+import com.librilux.app.ui.theme.LibriluxTheme
+import com.librilux.app.ui.theme.TechnicalBadge
+import kotlin.math.roundToInt
+
+/**
+ * In-Reader Typography, Theme, and Layout Settings Modal.
+ */
+@Composable
+fun ReaderSettingsModal(
+    settings: ReaderSettings,
+    isPdf: Boolean,
+    onDismiss: () -> Unit,
+    onSelectTheme: (ReaderThemeMode) -> Unit,
+    onSelectScrollMode: (ReaderScrollMode) -> Unit,
+    onSelectFontFamily: (ReaderFontFamily) -> Unit,
+    onSelectFontWeight: (ReaderFontWeight) -> Unit,
+    onChangeFontSize: (Float) -> Unit,
+    onChangeLineHeight: (Float) -> Unit,
+    onChangeParagraphSpacing: (Int) -> Unit,
+    onChangeMargins: (Int) -> Unit,
+    onSelectTextAlign: (ReaderTextAlign) -> Unit,
+    onToggleHyphenation: (Boolean) -> Unit,
+    onTogglePdfInvert: (Boolean) -> Unit
+) {
+    val colors = LibriluxTheme.colors
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .border(1.dp, colors.inkPrimary, RoundedCornerShape(2.dp)),
+            color = colors.surface,
+            shape = RoundedCornerShape(2.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Reader Settings",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.inkPrimary
+                    )
+                    IndustrialButton(text = "Done", onClick = onDismiss)
+                }
+
+                DotMatrixDivider()
+
+                // 1. Reader Theme
+                SettingSectionLabel("Theme")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ReaderThemeMode.entries.forEach { mode ->
+                        OptionChip(
+                            label = mode.label,
+                            selected = settings.themeMode == mode,
+                            onClick = { onSelectTheme(mode) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                // 2. Scroll Style (Paged vs Infinite Scroll)
+                SettingSectionLabel("Scroll Style")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ReaderScrollMode.entries.forEach { mode ->
+                        OptionChip(
+                            label = mode.label,
+                            selected = settings.scrollMode == mode,
+                            onClick = { onSelectScrollMode(mode) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                if (isPdf) {
+                    IndustrialToggleRow(
+                        checked = settings.pdfInvertInDarkMode,
+                        onCheckedChange = onTogglePdfInvert,
+                        title = "Invert PDF colors in dark mode",
+                        subtitle = "Renders white PDF pages as dark pages."
+                    )
+                } else {
+                    // 3. Font Family
+                    SettingSectionLabel("Font")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReaderFontFamily.entries.forEach { fam ->
+                            OptionChip(
+                                label = fam.label,
+                                selected = settings.fontFamily == fam,
+                                onClick = { onSelectFontFamily(fam) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // 4. Font Style / Weight
+                    SettingSectionLabel("Font Weight")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReaderFontWeight.entries.forEach { weight ->
+                            OptionChip(
+                                label = weight.label,
+                                selected = settings.fontWeight == weight,
+                                onClick = { onSelectFontWeight(weight) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    // 5. Text Size
+                    SettingSliderRow(
+                        label = "Text Size",
+                        valueText = "${settings.fontSizeSp.roundToInt()} sp",
+                        value = settings.fontSizeSp,
+                        valueRange = 12f..32f,
+                        onValueChange = onChangeFontSize,
+                        onDecrement = { onChangeFontSize(settings.fontSizeSp - 1f) },
+                        onIncrement = { onChangeFontSize(settings.fontSizeSp + 1f) }
+                    )
+
+                    // 6. Line Spacing
+                    SettingSliderRow(
+                        label = "Line Spacing",
+                        valueText = "%.2fx".format(settings.lineHeightMultiplier),
+                        value = settings.lineHeightMultiplier,
+                        valueRange = 1.1f..2.2f,
+                        onValueChange = onChangeLineHeight,
+                        onDecrement = { onChangeLineHeight(settings.lineHeightMultiplier - 0.1f) },
+                        onIncrement = { onChangeLineHeight(settings.lineHeightMultiplier + 0.1f) }
+                    )
+
+                    // 7. Paragraph Spacing
+                    SettingSliderRow(
+                        label = "Paragraph Spacing",
+                        valueText = "${settings.paragraphSpacingDp} dp",
+                        value = settings.paragraphSpacingDp.toFloat(),
+                        valueRange = 0f..24f,
+                        onValueChange = { onChangeParagraphSpacing(it.roundToInt()) },
+                        onDecrement = { onChangeParagraphSpacing(settings.paragraphSpacingDp - 2) },
+                        onIncrement = { onChangeParagraphSpacing(settings.paragraphSpacingDp + 2) }
+                    )
+
+                    // 8. Margins
+                    SettingSliderRow(
+                        label = "Side Margins",
+                        valueText = "${settings.horizontalMarginDp} dp",
+                        value = settings.horizontalMarginDp.toFloat(),
+                        valueRange = 8f..48f,
+                        onValueChange = { onChangeMargins(it.roundToInt()) },
+                        onDecrement = { onChangeMargins(settings.horizontalMarginDp - 4) },
+                        onIncrement = { onChangeMargins(settings.horizontalMarginDp + 4) }
+                    )
+
+                    // 9. Alignment & Hyphenation
+                    SettingSectionLabel("Alignment & Hyphenation")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReaderTextAlign.entries.forEach { align ->
+                            OptionChip(
+                                label = align.label,
+                                selected = settings.textAlign == align,
+                                onClick = { onSelectTextAlign(align) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OptionChip(
+                            label = if (settings.hyphenation) "Hyphens: On" else "Hyphens: Off",
+                            selected = settings.hyphenation,
+                            onClick = { onToggleHyphenation(!settings.hyphenation) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Modal with 3 tabs: Chapters (TOC), Bookmarks, and Highlights.
+ */
+@Composable
+fun ReaderNavigationModal(
+    chapters: List<BookChapter>,
+    currentChapterIndex: Int,
+    bookmarks: List<BookmarkEntity>,
+    highlights: List<HighlightEntity>,
+    initialTab: Int = 0,
+    onDismiss: () -> Unit,
+    onSelectChapter: (Int) -> Unit,
+    onSelectBookmark: (BookmarkEntity) -> Unit,
+    onDeleteBookmark: (Long) -> Unit,
+    onSelectHighlight: (HighlightEntity) -> Unit,
+    onDeleteHighlight: (Long) -> Unit
+) {
+    val colors = LibriluxTheme.colors
+    var activeTab by remember { mutableIntStateOf(initialTab) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.84f)
+                .border(1.dp, colors.inkPrimary, RoundedCornerShape(2.dp)),
+            color = colors.surface,
+            shape = RoundedCornerShape(2.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Contents & Notes",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.inkPrimary
+                    )
+                    IndustrialButton(text = "Close", onClick = onDismiss)
+                }
+
+                // Tab Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OptionChip(
+                        label = "Chapters (${chapters.size})",
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OptionChip(
+                        label = "Bookmarks (${bookmarks.size})",
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OptionChip(
+                        label = "Highlights (${highlights.size})",
+                        selected = activeTab == 2,
+                        onClick = { activeTab = 2 },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                DotMatrixDivider()
+
+                Box(modifier = Modifier.weight(1f)) {
+                    when (activeTab) {
+                        0 -> {
+                            if (chapters.isEmpty()) {
+                                EmptyTabMessage("No chapters available.")
+                            } else {
+                                LazyColumn(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    items(chapters, key = { "toc_${it.index}" }) { chapter ->
+                                        val isCurrent = chapter.index == currentChapterIndex
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(
+                                                    if (isCurrent) colors.surfaceElevated else colors.background,
+                                                    RoundedCornerShape(2.dp)
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    if (isCurrent) colors.accentOrange else colors.gridLine,
+                                                    RoundedCornerShape(2.dp)
+                                                )
+                                                .clickable {
+                                                    onSelectChapter(chapter.index)
+                                                    onDismiss()
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = chapter.title,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                                                ),
+                                                color = if (isCurrent) colors.accentOrange else colors.inkPrimary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "#${chapter.index + 1}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        1 -> {
+                            if (bookmarks.isEmpty()) {
+                                EmptyTabMessage("No bookmarks yet. Tap the bookmark button in the top bar while reading.")
+                            } else {
+                                LazyColumn(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(bookmarks, key = { "bm_${it.id}" }) { bm ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                                                .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                                                .clickable {
+                                                    onSelectBookmark(bm)
+                                                    onDismiss()
+                                                }
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${bm.chapterTitle ?: "Chapter ${bm.chapterIndex + 1}"} • ${bm.progressPercent.roundToInt()}%",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.accentOrange
+                                                )
+                                                Text(
+                                                    text = "Delete",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.accentRed,
+                                                    modifier = Modifier.clickable { onDeleteBookmark(bm.id) }
+                                                )
+                                            }
+                                            Text(
+                                                text = bm.snippet,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.inkPrimary,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (!bm.note.isNullOrBlank()) {
+                                                Text(
+                                                    text = "Note: ${bm.note}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.inkMuted
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        2 -> {
+                            if (highlights.isEmpty()) {
+                                EmptyTabMessage("No highlights yet. Long-press any paragraph while reading to highlight text.")
+                            } else {
+                                LazyColumn(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(highlights, key = { "hl_${it.id}" }) { hl ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                                                .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                                                .clickable {
+                                                    onSelectHighlight(hl)
+                                                    onDismiss()
+                                                }
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(10.dp)
+                                                            .background(parseHexColor(hl.colorHex))
+                                                    )
+                                                    Text(
+                                                        text = "Chapter ${hl.chapterIndex + 1}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.inkMuted
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "Delete",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.accentRed,
+                                                    modifier = Modifier.clickable { onDeleteHighlight(hl.id) }
+                                                )
+                                            }
+                                            Text(
+                                                text = "“${hl.selectedText}”",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.inkPrimary,
+                                                maxLines = 4,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (!hl.note.isNullOrBlank()) {
+                                                Text(
+                                                    text = "Note: ${hl.note}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.accentOrange
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * In-Book Full-Text Search Modal.
+ */
+@Composable
+fun ReaderSearchModal(
+    query: String,
+    results: List<InBookSearchResult>,
+    onQueryChange: (String) -> Unit,
+    onSelectResult: (InBookSearchResult) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LibriluxTheme.colors
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.84f)
+                .border(1.dp, colors.inkPrimary, RoundedCornerShape(2.dp)),
+            color = colors.surface,
+            shape = RoundedCornerShape(2.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Search in Book",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.inkPrimary
+                    )
+                    IndustrialButton(text = "Close", onClick = onDismiss)
+                }
+
+                // Search input
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(colors.background, RoundedCornerShape(2.dp))
+                            .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                    ) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = "Enter text to search...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkMuted.copy(alpha = 0.6f)
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.inkPrimary),
+                            cursorBrush = SolidColor(colors.accentOrange),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (query.isNotEmpty()) {
+                        IndustrialButton(
+                            text = "Clear",
+                            onClick = { onQueryChange("") }
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (query.trim().length < 2) {
+                        "Type at least 2 characters"
+                    } else {
+                        "${results.size} matches found"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accentOrange
+                )
+
+                DotMatrixDivider()
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(
+                        results,
+                        key = { "${it.chapterIndex}_${it.paragraphIndex}_${it.snippet.hashCode()}" }
+                    ) { match ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                                .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                                .clickable {
+                                    onSelectResult(match)
+                                    onDismiss()
+                                }
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = match.chapterTitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accentOrange
+                            )
+                            Text(
+                                text = match.snippet,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Dialog triggered when long-pressing a paragraph to highlight text and optionally add a note.
+ */
+@Composable
+fun CreateHighlightDialog(
+    chapterIndex: Int,
+    paragraphIndex: Int,
+    initialText: String,
+    onDismiss: () -> Unit,
+    onConfirmHighlight: (selectedText: String, colorHex: String, note: String?) -> Unit
+) {
+    val colors = LibriluxTheme.colors
+    var selectedText by remember(initialText) { mutableStateOf(initialText) }
+    var note by remember { mutableStateOf("") }
+    var selectedColorHex by remember { mutableStateOf("#FF4F00") }
+
+    val colorChoices = listOf(
+        "#FF4F00" to "Orange",
+        "#FFB300" to "Amber",
+        "#00C853" to "Green",
+        "#D71921" to "Red"
+    )
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, colors.inkPrimary, RoundedCornerShape(2.dp)),
+            color = colors.surface,
+            shape = RoundedCornerShape(2.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Highlight Text",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.inkPrimary
+                )
+
+                IndustrialTextField(
+                    label = "Passage (Edit to trim selection)",
+                    value = selectedText,
+                    onValueChange = { selectedText = it }
+                )
+
+                Text(
+                    text = "Color",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    colorChoices.forEach { (hex, label) ->
+                        val isSelected = selectedColorHex == hex
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) parseHexColor(hex) else colors.gridLine,
+                                    shape = RoundedCornerShape(2.dp)
+                                )
+                                .clickable { selectedColorHex = hex }
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .background(parseHexColor(hex))
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                IndustrialTextField(
+                    label = "Note (Optional)",
+                    value = note,
+                    onValueChange = { note = it },
+                    placeholder = "Add a note..."
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                ) {
+                    IndustrialButton(text = "Cancel", onClick = onDismiss)
+                    IndustrialButton(
+                        text = "Save Highlight",
+                        onClick = {
+                            onConfirmHighlight(selectedText, selectedColorHex, note)
+                            onDismiss()
+                        },
+                        isPrimary = true
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Seamless Series Reading banner displayed when the user finishes a book in a series
+ * and the next volume in the series is available in their library.
+ */
+@Composable
+fun SeriesCompletionBanner(
+    nextBook: BookItem,
+    onOpenNextBook: (BookItem) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LibriluxTheme.colors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.surface, RoundedCornerShape(2.dp))
+            .border(1.dp, colors.accentOrange, RoundedCornerShape(2.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TechnicalBadge(
+                text = nextBook.formattedSeriesLabel ?: "Next in Series",
+                accent = true
+            )
+            Text(
+                text = "×",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.inkMuted,
+                modifier = Modifier.clickable(onClick = onDismiss)
+            )
+        }
+
+        Text(
+            text = "Up Next: ${nextBook.title}",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = colors.inkPrimary
+        )
+
+        IndustrialButton(
+            text = "Open Next Book →",
+            onClick = { onOpenNextBook(nextBook) },
+            isPrimary = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun SettingSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = LibriluxTheme.colors.accentOrange
+    )
+}
+
+@Composable
+private fun OptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LibriluxTheme.colors
+    Box(
+        modifier = modifier
+            .background(
+                if (selected) colors.accentOrange else colors.surfaceElevated,
+                RoundedCornerShape(2.dp)
+            )
+            .border(
+                1.dp,
+                if (selected) colors.accentOrange else colors.gridLine,
+                RoundedCornerShape(2.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+            ),
+            color = if (selected) colors.background else colors.inkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SettingSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit
+) {
+    val colors = LibriluxTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkPrimary
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IndustrialButton(
+                    text = "−",
+                    onClick = onDecrement,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                )
+                Text(
+                    text = valueText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.accentOrange
+                )
+                IndustrialButton(
+                    text = "+",
+                    onClick = onIncrement,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = colors.accentOrange,
+                activeTrackColor = colors.accentOrange,
+                inactiveTrackColor = colors.gridLine
+            )
+        )
+    }
+}
+
+@Composable
+private fun EmptyTabMessage(message: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = LibriluxTheme.colors.inkMuted
+        )
+    }
+}
+
+internal fun parseHexColor(hex: String): Color {
+    return runCatching {
+        Color(android.graphics.Color.parseColor(hex))
+    }.getOrDefault(Color(0xFFFF4F00))
+}
+

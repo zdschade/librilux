@@ -41,8 +41,8 @@ All UI screens and components (`com.librilux.app.ui.theme`) adhere to a minimal,
 
 | Stage | Scope | Status |
 | :--- | :--- | :--- |
-| **Stage 1: Library** | Storage engine (SAF folder sync & Calibre-style import), native metadata/cover parsers (`EPUB`, `MOBI`, `AZW`/`AZW3`, `PDF`, `TXT`, `HTML`), Room DB schema (including Stage 2-4 groundwork), Industrial Library UI (Grid & Technical List views, Sort, Group by Series, Series drill-down with sorting, Custom Shelves, Metadata Editor, Remove Book dialog with DB-only vs. File delete + keep-progress toggles). | **IN PROGRESS / COMPLETED IN STAGE 1** |
-| **Stage 2: Reader** | Dark/Light reader (Dark default), reflowable paged & infinite scroll engine (`EPUB`, `MOBI`, `AZW`/`AZW3`, `TXT`, `HTML`) + native `PdfRenderer` viewer (`PDF`), in-reader typography HUD (font, size, spacing, margins, alignment, hyphenation), chapters/TOC, bookmarks, highlights, in-text search, `%` completed, and **Seamless Series Reading** (prompt to open next book in series on completion). | **PLACEHOLDER READY (Implement in Stage 2)** |
+| **Stage 1: Library** | Storage engine (SAF folder sync & Calibre-style import), native metadata/cover parsers (`EPUB`, `MOBI`, `AZW`/`AZW3`, `PDF`, `TXT`, `HTML`), Room DB schema (including Stage 2-4 groundwork), Industrial Library UI (Grid & Technical List views, Sort, Group by Series, Series drill-down with sorting, Custom Shelves, Metadata Editor, Remove Book dialog with DB-only vs. File delete + keep-progress toggles). | **COMPLETED** |
+| **Stage 2: Reader** | Dark/Light reader (Dark default), reflowable paged & infinite scroll engine (`EPUB`, `MOBI`, `AZW`/`AZW3`, `TXT`, `HTML`) + native `PdfRenderer` viewer (`PDF`), in-reader typography HUD (font, size, spacing, margins, alignment, hyphenation), chapters/TOC, bookmarks, highlights, in-text search, `%` completed, and **Seamless Series Reading** (prompt to open next book in series on completion). | **COMPLETED IN STAGE 2** |
 | **Stage 3: Settings & Backup** | Whole-app settings screen, `.librilux.json` reading data export & import (matching books by SHA-256 `fileHash` with fallback to normalized `title + author`), and scheduled automatic backups to a user directory via `WorkManager`. | **GROUNDWORK READY (Implement in Stage 3)** |
 | **Stage 4: Integrations** | General OPDS 1.2/2.0 client (tested for Calibre-Web, downloads into `<LibraryRoot>/<Author>/<Title>/`), ShelfMark book request integration, StoryGraph & Goodreads CSV import/export + sync options. | **PLACEHOLDER READY (Implement in Stage 4)** |
 
@@ -72,6 +72,11 @@ All UI screens and components (`com.librilux.app.ui.theme`) adhere to a minimal,
 - `ui/library/`
   - `LibraryViewModel.kt` — Reactive state management combining books, shelves, search query, sort options, series grouping, folder sync progress, and metadata editing.
   - `LibraryScreen.kt` — Main library screen, series drill-down modal/view, shelf management dialogs, book details & metadata editor bottom sheet, and remove confirmation modal.
+- `ui/reader/`
+  - `ReaderViewModel.kt` — Manages reflowable/PDF book loading, dynamic pagination (`ReaderPaginator`), progress persistence, bookmarks, highlights, full-text search, and next-in-series resolution.
+  - `ReaderScreen.kt` — Reflowable Paged (`HorizontalPager`) and Infinite Scroll (`LazyColumn`) viewports, inline highlight & search rendering, and collapsible top/bottom HUD.
+  - `ReaderOverlaysAndModals.kt` — In-reader typography & theme settings sheet, TOC/Bookmarks/Highlights modal, In-book Search modal, Highlight & Note creation dialog, and Seamless Series Reading completion banner.
+  - `PdfReaderView.kt` — Native `PdfRenderer` viewer with pinch-to-zoom, paged & infinite scroll modes, and optional dark mode page inversion.
 - `ui/placeholders/`
-  - `StagePlaceholders.kt` — Clean industrial placeholder screens for Stage 2 (`ReaderPlaceholderScreen`), Stage 3 (`SettingsPlaceholderScreen`), and Stage 4 (`OpdsPlaceholderScreen`) so every button in Stage 1 is interactive and testable.
+  - `StagePlaceholders.kt` — Clean industrial placeholder screens for Stage 3 (`SettingsStagePlaceholderScreen`) and Stage 4 (`OpdsStagePlaceholderScreen`).
 

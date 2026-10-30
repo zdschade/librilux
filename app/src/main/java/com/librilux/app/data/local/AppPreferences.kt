@@ -2,6 +2,7 @@ package com.librilux.app.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.librilux.app.data.backup.BackupFrequency
 import com.librilux.app.domain.model.BookItem
 import com.librilux.app.domain.model.LibraryViewMode
 import com.librilux.app.domain.model.ReaderSettings
@@ -75,6 +76,97 @@ class AppPreferences(context: Context) {
     private val _readerSettings = MutableStateFlow(loadReaderSettings())
     val readerSettings: StateFlow<ReaderSettings> = _readerSettings.asStateFlow()
 
+    // --- Stage 3: Data Backup & Scheduled Backup Settings ---
+    private val _backupDirectoryUri = MutableStateFlow(prefs.getString(KEY_BACKUP_DIRECTORY_URI, null))
+    val backupDirectoryUri: StateFlow<String?> = _backupDirectoryUri.asStateFlow()
+
+    private val _backupFrequency = MutableStateFlow(
+        runCatching {
+            BackupFrequency.valueOf(prefs.getString(KEY_BACKUP_FREQUENCY, BackupFrequency.OFF.name)!!)
+        }.getOrDefault(BackupFrequency.OFF)
+    )
+    val backupFrequency: StateFlow<BackupFrequency> = _backupFrequency.asStateFlow()
+
+    private val _backupMaxRetainedFiles = MutableStateFlow(
+        prefs.getInt(KEY_BACKUP_MAX_RETAINED, 10).coerceIn(1, 50)
+    )
+    val backupMaxRetainedFiles: StateFlow<Int> = _backupMaxRetainedFiles.asStateFlow()
+
+    private val _lastBackupTimestamp = MutableStateFlow(
+        prefs.getLong(KEY_LAST_BACKUP_TIMESTAMP, -1L).takeIf { it > 0L }
+    )
+    val lastBackupTimestamp: StateFlow<Long?> = _lastBackupTimestamp.asStateFlow()
+
+    private val _lastBackupSummary = MutableStateFlow(
+        prefs.getString(KEY_LAST_BACKUP_SUMMARY, null)
+    )
+    val lastBackupSummary: StateFlow<String?> = _lastBackupSummary.asStateFlow()
+
+    // --- Stage 4 Groundwork: OPDS, ShelfMark, and Book Tracker Settings ---
+    private val _opdsServerUrl = MutableStateFlow(prefs.getString(KEY_OPDS_SERVER_URL, "") ?: "")
+    val opdsServerUrl: StateFlow<String> = _opdsServerUrl.asStateFlow()
+
+    private val _opdsUsername = MutableStateFlow(prefs.getString(KEY_OPDS_USERNAME, "") ?: "")
+    val opdsUsername: StateFlow<String> = _opdsUsername.asStateFlow()
+
+    private val _opdsPassword = MutableStateFlow(prefs.getString(KEY_OPDS_PASSWORD, "") ?: "")
+    val opdsPassword: StateFlow<String> = _opdsPassword.asStateFlow()
+
+    private val _shelfMarkUrl = MutableStateFlow(prefs.getString(KEY_SHELFMARK_URL, "") ?: "")
+    val shelfMarkUrl: StateFlow<String> = _shelfMarkUrl.asStateFlow()
+
+    private val _shelfMarkApiKey = MutableStateFlow(prefs.getString(KEY_SHELFMARK_API_KEY, "") ?: "")
+    val shelfMarkApiKey: StateFlow<String> = _shelfMarkApiKey.asStateFlow()
+
+    private val _storyGraphEnabled = MutableStateFlow(prefs.getBoolean(KEY_STORYGRAPH_ENABLED, true))
+    val storyGraphEnabled: StateFlow<Boolean> = _storyGraphEnabled.asStateFlow()
+
+    private val _goodreadsEnabled = MutableStateFlow(prefs.getBoolean(KEY_GOODREADS_ENABLED, true))
+    val goodreadsEnabled: StateFlow<Boolean> = _goodreadsEnabled.asStateFlow()
+
+    private val _autoPromptTrackerSyncOnFinish = MutableStateFlow(
+        prefs.getBoolean(KEY_AUTO_PROMPT_TRACKER_ON_FINISH, true)
+    )
+    val autoPromptTrackerSyncOnFinish: StateFlow<Boolean> = _autoPromptTrackerSyncOnFinish.asStateFlow()
+
+    private val preferenceChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+        when (key) {
+            KEY_LIBRARY_TREE_URI -> _libraryTreeUri.value = sp.getString(KEY_LIBRARY_TREE_URI, null)
+            KEY_DARK_MODE -> _isDarkMode.value = sp.getBoolean(KEY_DARK_MODE, true)
+            KEY_VIEW_MODE -> _viewMode.value = runCatching {
+                LibraryViewMode.valueOf(sp.getString(KEY_VIEW_MODE, LibraryViewMode.GRID.name)!!)
+            }.getOrDefault(LibraryViewMode.GRID)
+            KEY_SORT_FIELD -> _sortField.value = runCatching {
+                SortField.valueOf(sp.getString(KEY_SORT_FIELD, SortField.TITLE.name)!!)
+            }.getOrDefault(SortField.TITLE)
+            KEY_SORT_ORDER -> _sortOrder.value = runCatching {
+                SortOrder.valueOf(sp.getString(KEY_SORT_ORDER, SortOrder.ASC.name)!!)
+            }.getOrDefault(SortOrder.ASC)
+            KEY_GROUP_BY_SERIES -> _groupBySeries.value = sp.getBoolean(KEY_GROUP_BY_SERIES, false)
+            KEY_REOPEN_LAST_BOOK_ON_STARTUP -> _reopenLastBookOnStartup.value = sp.getBoolean(KEY_REOPEN_LAST_BOOK_ON_STARTUP, true)
+            KEY_READER_SETTINGS_JSON -> _readerSettings.value = loadReaderSettings()
+            KEY_BACKUP_DIRECTORY_URI -> _backupDirectoryUri.value = sp.getString(KEY_BACKUP_DIRECTORY_URI, null)
+            KEY_BACKUP_FREQUENCY -> _backupFrequency.value = runCatching {
+                BackupFrequency.valueOf(sp.getString(KEY_BACKUP_FREQUENCY, BackupFrequency.OFF.name)!!)
+            }.getOrDefault(BackupFrequency.OFF)
+            KEY_BACKUP_MAX_RETAINED -> _backupMaxRetainedFiles.value = sp.getInt(KEY_BACKUP_MAX_RETAINED, 10).coerceIn(1, 50)
+            KEY_LAST_BACKUP_TIMESTAMP -> _lastBackupTimestamp.value = sp.getLong(KEY_LAST_BACKUP_TIMESTAMP, -1L).takeIf { it > 0L }
+            KEY_LAST_BACKUP_SUMMARY -> _lastBackupSummary.value = sp.getString(KEY_LAST_BACKUP_SUMMARY, null)
+            KEY_OPDS_SERVER_URL -> _opdsServerUrl.value = sp.getString(KEY_OPDS_SERVER_URL, "") ?: ""
+            KEY_OPDS_USERNAME -> _opdsUsername.value = sp.getString(KEY_OPDS_USERNAME, "") ?: ""
+            KEY_OPDS_PASSWORD -> _opdsPassword.value = sp.getString(KEY_OPDS_PASSWORD, "") ?: ""
+            KEY_SHELFMARK_URL -> _shelfMarkUrl.value = sp.getString(KEY_SHELFMARK_URL, "") ?: ""
+            KEY_SHELFMARK_API_KEY -> _shelfMarkApiKey.value = sp.getString(KEY_SHELFMARK_API_KEY, "") ?: ""
+            KEY_STORYGRAPH_ENABLED -> _storyGraphEnabled.value = sp.getBoolean(KEY_STORYGRAPH_ENABLED, true)
+            KEY_GOODREADS_ENABLED -> _goodreadsEnabled.value = sp.getBoolean(KEY_GOODREADS_ENABLED, true)
+            KEY_AUTO_PROMPT_TRACKER_ON_FINISH -> _autoPromptTrackerSyncOnFinish.value = sp.getBoolean(KEY_AUTO_PROMPT_TRACKER_ON_FINISH, true)
+        }
+    }
+
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(preferenceChangeListener)
+    }
+
     private fun loadReaderSettings(): ReaderSettings {
         val raw = prefs.getString(KEY_READER_SETTINGS_JSON, null) ?: return ReaderSettings()
         return runCatching { json.decodeFromString<ReaderSettings>(raw) }
@@ -132,6 +224,70 @@ class AppPreferences(context: Context) {
     fun setReopenLastBookOnStartup(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_REOPEN_LAST_BOOK_ON_STARTUP, enabled).apply()
         _reopenLastBookOnStartup.value = enabled
+    }
+
+    fun setBackupDirectoryUri(uriString: String?) {
+        prefs.edit().putString(KEY_BACKUP_DIRECTORY_URI, uriString).apply()
+        _backupDirectoryUri.value = uriString
+    }
+
+    fun setBackupFrequency(frequency: BackupFrequency) {
+        prefs.edit().putString(KEY_BACKUP_FREQUENCY, frequency.name).apply()
+        _backupFrequency.value = frequency
+    }
+
+    fun setBackupMaxRetainedFiles(maxFiles: Int) {
+        val clamped = maxFiles.coerceIn(1, 50)
+        prefs.edit().putInt(KEY_BACKUP_MAX_RETAINED, clamped).apply()
+        _backupMaxRetainedFiles.value = clamped
+    }
+
+    fun recordBackupSuccess(timestampMs: Long, summary: String) {
+        prefs.edit()
+            .putLong(KEY_LAST_BACKUP_TIMESTAMP, timestampMs)
+            .putString(KEY_LAST_BACKUP_SUMMARY, summary)
+            .apply()
+        _lastBackupTimestamp.value = timestampMs
+        _lastBackupSummary.value = summary
+    }
+
+    fun setOpdsConfig(serverUrl: String, username: String, password: String) {
+        val cleanUrl = serverUrl.trim()
+        val cleanUser = username.trim()
+        prefs.edit()
+            .putString(KEY_OPDS_SERVER_URL, cleanUrl)
+            .putString(KEY_OPDS_USERNAME, cleanUser)
+            .putString(KEY_OPDS_PASSWORD, password)
+            .apply()
+        _opdsServerUrl.value = cleanUrl
+        _opdsUsername.value = cleanUser
+        _opdsPassword.value = password
+    }
+
+    fun setShelfMarkConfig(serverUrl: String, apiKey: String) {
+        val cleanUrl = serverUrl.trim()
+        val cleanKey = apiKey.trim()
+        prefs.edit()
+            .putString(KEY_SHELFMARK_URL, cleanUrl)
+            .putString(KEY_SHELFMARK_API_KEY, cleanKey)
+            .apply()
+        _shelfMarkUrl.value = cleanUrl
+        _shelfMarkApiKey.value = cleanKey
+    }
+
+    fun setStoryGraphEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STORYGRAPH_ENABLED, enabled).apply()
+        _storyGraphEnabled.value = enabled
+    }
+
+    fun setGoodreadsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GOODREADS_ENABLED, enabled).apply()
+        _goodreadsEnabled.value = enabled
+    }
+
+    fun setAutoPromptTrackerSyncOnFinish(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_PROMPT_TRACKER_ON_FINISH, enabled).apply()
+        _autoPromptTrackerSyncOnFinish.value = enabled
     }
 
     /**
@@ -192,5 +348,18 @@ class AppPreferences(context: Context) {
         private const val KEY_LAST_OPEN_BOOK_ID = "last_open_book_id"
         private const val KEY_READER_SETTINGS_JSON = "reader_settings_json"
         private const val KEY_CACHED_LIBRARY_SNAPSHOT_JSON = "cached_library_snapshot_json"
+        private const val KEY_BACKUP_DIRECTORY_URI = "backup_directory_uri"
+        private const val KEY_BACKUP_FREQUENCY = "backup_frequency"
+        private const val KEY_BACKUP_MAX_RETAINED = "backup_max_retained_files"
+        private const val KEY_LAST_BACKUP_TIMESTAMP = "last_backup_timestamp"
+        private const val KEY_LAST_BACKUP_SUMMARY = "last_backup_summary"
+        private const val KEY_OPDS_SERVER_URL = "opds_server_url"
+        private const val KEY_OPDS_USERNAME = "opds_username"
+        private const val KEY_OPDS_PASSWORD = "opds_password"
+        private const val KEY_SHELFMARK_URL = "shelfmark_url"
+        private const val KEY_SHELFMARK_API_KEY = "shelfmark_api_key"
+        private const val KEY_STORYGRAPH_ENABLED = "storygraph_enabled"
+        private const val KEY_GOODREADS_ENABLED = "goodreads_enabled"
+        private const val KEY_AUTO_PROMPT_TRACKER_ON_FINISH = "auto_prompt_tracker_on_finish"
     }
 }

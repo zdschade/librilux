@@ -20,6 +20,10 @@ interface BookDao {
     fun observeAllBooksWithShelves(): Flow<List<BookWithShelves>>
 
     @Transaction
+    @Query("SELECT * FROM books")
+    suspend fun getAllBooksWithShelvesOnce(): List<BookWithShelves>
+
+    @Transaction
     @Query("SELECT * FROM books WHERE id = :bookId LIMIT 1")
     suspend fun getBookWithShelvesById(bookId: Long): BookWithShelves?
 
@@ -87,6 +91,9 @@ interface BookDao {
 
     @Query("SELECT * FROM archived_progress WHERE fileHash = :fileHash OR normalizedTitleAuthor = :normalizedTitleAuthor LIMIT 1")
     suspend fun findArchivedProgress(fileHash: String, normalizedTitleAuthor: String): ArchivedProgressEntity?
+
+    @Query("SELECT * FROM archived_progress")
+    suspend fun getAllArchivedProgressOnce(): List<ArchivedProgressEntity>
 
     @Query("DELETE FROM archived_progress WHERE fileHash = :fileHash")
     suspend fun deleteArchivedProgress(fileHash: String)

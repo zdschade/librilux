@@ -289,6 +289,129 @@ class LibraryStorageManager(
         }
     }
 
+    /**
+     * Streams a book downloaded from an OPDS catalog directly into `<LibraryRoot>/<Author>/<Title>/<FileName>`
+     * inside the user's SAF Library Directory (never touching app-private storage), extracts or saves
+     * its unique cover in `<LibraryRoot>/.covers/<fileHash>.jpg`, and indexes it in Room.
+     */
+    suspend fun saveDownloadedOpdsBookToLibrary(
+        libraryTreeUri: Uri,
+        bookInputStream: java.io.InputStream,
+        format: BookFormat,
+        opdsTitle: String,
+        opdsAuthor: String,
+        opdsSeriesName: String? = null,
+        opdsSeriesIndex: Double? = null,
+        opdsReleaseDate: String? = null,
+        fallbackCoverBytes: ByteArray? = null,
+        onBytesCopied: ((Long) -> Unit)? = null
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rootDoc = DocumentFile.fromTreeUri(context, libraryTreeUri)
+                ?: error("Library folder is not accessible. Please select your Library Folder in Settings.")
+
+            val prelimAuthor = sanitizePathSegment(opdsAuthor.ifBlank { "Unknown Author" })
+            val prelimTitle = sanitizePathSegment(opdsTitle.ifBlank { "Downloaded Book" })
+            val cleanFileName = sanitizeFileName("$prelimTitle.${format.extension}", format.extension)
+
+            val authorDir = findOrCreateDirectory(rootDoc, prelimAuthor)
+                ?: error("Failed to create author folder '$prelimAuthor'.")
+            val bookDir = findOrCreateDirectory(authorDir, prelimTitle)
+                ?: error("Failed to create book folder '$prelimTitle'.")
+
+            bookDir.findFile(cleanFileName)?.delete()
+            val mimeType = format.mimeTypes.firstOrNull() ?: "application/octet-stream"
+            val destDoc = bookDir.createFile(mimeType, cleanFileName)
+                ?: error("Failed to create destination file '$cleanFileName'.")
+
+            var totalBytes = 0L
+            context.contentResolver.openOutputStream(destDoc.uri, "w")?.use { output ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val read = bookInputStream.read(buffer)
+                    if (read <= 0) break
+                    output.write(buffer, 0, read)
+                    totalBytes += read
+                    onBytesCopied?.invoke(totalBytes)
+                }
+                output.flush()
+            } ?: error("Cannot open output stream in Library Folder.")
+
+            if (totalBytes <= 0L) {
+                runCatching { destDoc.delete() }
+                error("Downloaded book stream was empty.")
+            }
+
+            val parsedMeta = runCatching {
+                BookMetadataParser.parseFromUri(
+                    contentResolver = context.contentResolver,
+                    uri = destDoc.uri,
+                    format = format,
+                    fileName = cleanFileName,
+                    relativePath = "$prelimAuthor/$prelimTitle/$cleanFileName"
+                )
+            }.getOrNull()
+
+            val finalTitle = parsedMeta?.title?.takeIf {
+                it.isNotBlank() && !it.equals(cleanFileName.substringBeforeLast('.'), ignoreCase = true)
+            } ?: opdsTitle.ifBlank { parsedMeta?.title ?: "Untitled Book" }
+
+            val finalAuthor = parsedMeta?.author?.takeIf {
+                it.isNotBlank() && !it.equals("Unknown Author", ignoreCase = true)
+            } ?: opdsAuthor.ifBlank { parsedMeta?.author ?: "Unknown Author" }
+
+            val finalSeriesName = parsedMeta?.seriesName?.takeIf { it.isNotBlank() } ?: opdsSeriesName
+            val finalSeriesIndex = parsedMeta?.seriesIndex ?: opdsSeriesIndex
+            val finalReleaseDate = parsedMeta?.releaseDate?.takeIf { it.isNotBlank() } ?: opdsReleaseDate
+
+            val fileHash = computeSha256(destDoc.uri)
+            val fileSize = destDoc.length().takeIf { it > 0L } ?: totalBytes
+
+            val coverBytesToSave = parsedMeta?.coverBytes ?: fallbackCoverBytes
+            val coverUriStr = coverBytesToSave?.let { bytes ->
+                saveUniqueCover(
+                    rootDoc = rootDoc,
+                    fileHash = fileHash,
+                    coverBytes = bytes
+                )
+            }
+
+            val relativePath = "$prelimAuthor/$prelimTitle/$cleanFileName"
+            val destUriStr = destDoc.uri.toString()
+
+            bookDao.removeIgnoredFile(destUriStr)
+
+            val normKey = normalizeTitleAuthor(finalTitle, finalAuthor)
+            val archived = bookDao.findArchivedProgress(fileHash, normKey)
+            val existingByUri = bookDao.getBookByUri(destUriStr)
+
+            val entity = BookEntity(
+                id = existingByUri?.id ?: 0L,
+                title = finalTitle,
+                author = finalAuthor,
+                seriesName = finalSeriesName ?: archived?.seriesName,
+                seriesIndex = finalSeriesIndex ?: archived?.seriesIndex,
+                releaseDate = finalReleaseDate,
+                addedAt = existingByUri?.addedAt ?: System.currentTimeMillis(),
+                lastReadAt = existingByUri?.lastReadAt ?: archived?.lastReadAt,
+                fileUri = destUriStr,
+                relativePath = relativePath,
+                fileHash = fileHash,
+                fileSize = fileSize,
+                formatName = format.name,
+                coverUri = coverUriStr,
+                progressPercent = existingByUri?.progressPercent ?: archived?.progressPercent ?: 0f,
+                currentChapter = existingByUri?.currentChapter ?: archived?.currentChapter ?: 0,
+                currentOffset = existingByUri?.currentOffset ?: archived?.currentOffset ?: 0,
+                totalLocations = (parsedMeta?.totalLocations ?: 1).coerceAtLeast(1),
+                isFinished = existingByUri?.isFinished ?: archived?.isFinished ?: false,
+                isDrmProtected = parsedMeta?.isDrmProtected ?: false
+            )
+
+            bookDao.insertBook(entity)
+        }
+    }
+
     suspend fun removeBook(
         book: BookItem,
         options: RemoveBookOptions

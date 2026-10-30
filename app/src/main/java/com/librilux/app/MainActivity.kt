@@ -12,12 +12,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.librilux.app.domain.model.BookItem
+import com.librilux.app.ui.integrations.IntegrationsTab
+import com.librilux.app.ui.integrations.IntegrationsViewModel
+import com.librilux.app.ui.integrations.OpdsAndIntegrationsScreen
 import com.librilux.app.ui.library.LibraryScreen
 import com.librilux.app.ui.library.LibraryViewModel
-import com.librilux.app.ui.placeholders.OpdsStagePlaceholderScreen
-import com.librilux.app.ui.placeholders.SettingsStagePlaceholderScreen
 import com.librilux.app.ui.reader.ReaderScreen
 import com.librilux.app.ui.reader.ReaderViewModel
+import com.librilux.app.ui.settings.SettingsScreen
+import com.librilux.app.ui.settings.SettingsViewModel
 import com.librilux.app.ui.theme.LibriluxTheme
 
 private sealed interface AppDestination {
@@ -31,6 +34,8 @@ class MainActivity : ComponentActivity() {
 
     private val libraryViewModel: LibraryViewModel by viewModels()
     private val readerViewModel: ReaderViewModel by viewModels()
+    private val settingsViewModel: SettingsViewModel by viewModels()
+    private val integrationsViewModel: IntegrationsViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -117,20 +122,46 @@ class MainActivity : ComponentActivity() {
                             }
 
                             is AppDestination.Settings -> {
-                                SettingsStagePlaceholderScreen(
-                                    libraryTreeUri = libraryState.libraryTreeUri,
-                                    isDarkMode = libraryState.isDarkMode,
-                                    onToggleDarkMode = { libraryViewModel.toggleDarkMode() },
+                                val settingsState by settingsViewModel.uiState.collectAsState()
+                                SettingsScreen(
+                                    uiState = settingsState,
+                                    viewModel = settingsViewModel,
+                                    libraryViewModel = libraryViewModel,
                                     onBackToLibrary = {
                                         destination = AppDestination.Library
+                                    },
+                                    onOpenOpdsCatalog = {
+                                        integrationsViewModel.selectTab(IntegrationsTab.OPDS)
+                                        destination = AppDestination.OpdsCatalog
+                                    },
+                                    onOpenShelfMark = {
+                                        integrationsViewModel.selectTab(IntegrationsTab.SHELFMARK)
+                                        destination = AppDestination.OpdsCatalog
+                                    },
+                                    onOpenTrackers = {
+                                        integrationsViewModel.selectTab(IntegrationsTab.TRACKERS)
+                                        destination = AppDestination.OpdsCatalog
                                     }
                                 )
                             }
 
                             is AppDestination.OpdsCatalog -> {
-                                OpdsStagePlaceholderScreen(
+                                val integrationsState by integrationsViewModel.uiState.collectAsState()
+                                OpdsAndIntegrationsScreen(
+                                    uiState = integrationsState,
+                                    viewModel = integrationsViewModel,
                                     onBackToLibrary = {
                                         destination = AppDestination.Library
+                                    },
+                                    onOpenSettings = {
+                                        destination = AppDestination.Settings
+                                    },
+                                    onOpenLocalBookById = { bookId ->
+                                        val book = allKnownBooks.firstOrNull { it.id == bookId }
+                                        if (book != null) {
+                                            readerViewModel.openBook(book, allKnownBooks)
+                                            destination = AppDestination.Reader(book.id)
+                                        }
                                     }
                                 )
                             }

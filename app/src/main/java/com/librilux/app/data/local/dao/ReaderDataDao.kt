@@ -43,5 +43,11 @@ interface ReaderDataDao {
 
     @Query("SELECT * FROM highlights")
     suspend fun getAllHighlightsOnce(): List<HighlightEntity>
+
+    @Query("SELECT COUNT(*) FROM bookmarks")
+    fun observeTotalBookmarkCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM highlights")
+    fun observeTotalHighlightCount(): Flow<Int>
 }
 

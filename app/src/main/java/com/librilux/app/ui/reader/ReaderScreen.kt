@@ -7,6 +7,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -209,6 +211,13 @@ fun ReaderScreen(
     var showSearchModal by remember { mutableStateOf(false) }
     var pendingHighlightSelection by remember { mutableStateOf<PendingHighlightSelection?>(null) }
     var activeManagedHighlight by remember { mutableStateOf<HighlightEntity?>(null) }
+
+    LaunchedEffect(uiState.returnTarget) {
+        if (uiState.returnTarget != null) {
+            kotlinx.coroutines.delay(12000L)
+            viewModel.dismissReturnPrompt()
+        }
+    }
 
     val isDarkReader = settings.themeMode == ReaderThemeMode.DARK || settings.themeMode == ReaderThemeMode.OLED
 
@@ -490,6 +499,25 @@ fun ReaderScreen(
                 )
             }
 
+            // 4. Return to previous position prompt when jumping
+            val returnTarget = uiState.returnTarget
+            AnimatedVisibility(
+                visible = returnTarget != null,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (showHud) 100.dp else 28.dp)
+            ) {
+                if (returnTarget != null) {
+                    ReturnToPagePrompt(
+                        pageNumber = returnTarget.pageNumber,
+                        onReturn = viewModel::returnToPreviousPosition,
+                        onDismiss = viewModel::dismissReturnPrompt
+                    )
+                }
+            }
+
             // 4. Collapsible Top & Bottom Reader HUD
             if (book != null) {
                 AnimatedVisibility(
@@ -525,11 +553,7 @@ fun ReaderScreen(
                         uiState = uiState,
                         palette = palette,
                         onScrubToPage = { pageIdx ->
-                            if (book.format == BookFormat.PDF) {
-                                viewModel.onPdfPageChanged(pageIdx, uiState.pdfPageCount)
-                            } else {
-                                viewModel.onPageChanged(pageIdx)
-                            }
+                            viewModel.scrubToPage(pageIdx)
                         },
                         onPreviousChapter = {
                             val prev = (uiState.currentChapterIndex - 1).coerceAtLeast(0)

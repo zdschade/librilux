@@ -53,7 +53,9 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.librilux.app.data.local.entity.BookmarkEntity
@@ -1539,4 +1541,66 @@ internal fun parseHexColor(hex: String): Color {
     return runCatching {
         Color(android.graphics.Color.parseColor(hex))
     }.getOrDefault(Color(0xFFFF4F00))
+}
+
+/**
+ * Industrial floating return pill that appears when jumping around the book
+ * (search, table of contents, bookmarks, scroll/scrub bar) allowing the user to snap back.
+ */
+@Composable
+fun ReturnToPagePrompt(
+    pageNumber: Int,
+    onReturn: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LibriluxTheme.colors
+    Row(
+        modifier = modifier
+            .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+            .border(1.dp, colors.accentOrange, RoundedCornerShape(2.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .clickable(onClick = onReturn),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = "←",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = colors.accentOrange
+            )
+            Text(
+                text = "Return $pageNumber",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = colors.inkPrimary
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(width = 1.dp, height = 12.dp)
+                .background(colors.gridLine)
+        )
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(2.dp))
+                .clickable(onClick = onDismiss)
+                .padding(horizontal = 4.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = "✕",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = colors.inkMuted
+            )
+        }
+    }
 }

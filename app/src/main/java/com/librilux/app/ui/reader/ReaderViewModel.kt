@@ -37,6 +37,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+data class ReaderReturnTarget(
+    val pageIndex: Int,
+    val chapterIndex: Int,
+    val paragraphIndex: Int,
+    val pageNumber: Int
+)
+
 data class ReaderUiState(
     val book: BookItem? = null,
     val isLoading: Boolean = true,
@@ -56,7 +63,8 @@ data class ReaderUiState(
     val searchResults: List<InBookSearchResult> = emptyList(),
     val activeHighlightQuery: String = "",
     val nextBookInSeries: BookItem? = null,
-    val showSeriesCompletionPrompt: Boolean = false
+    val showSeriesCompletionPrompt: Boolean = false,
+    val returnTarget: ReaderReturnTarget? = null
 ) {
     val currentChapterTitle: String
         get() = chapters.getOrNull(currentChapterIndex)?.title
@@ -453,13 +461,20 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val isAtEnd = clamped == pages.lastIndex
+        val returnTarget = state.returnTarget
+        val updatedReturnTarget = if (returnTarget != null && clamped == returnTarget.pageIndex) {
+            null
+        } else {
+            returnTarget
+        }
         _uiState.update {
             it.copy(
                 currentPageIndex = clamped,
                 currentChapterIndex = page.chapterIndex,
                 currentParagraphIndex = page.startParagraphIndex,
                 progressPercent = pct,
-                showSeriesCompletionPrompt = isAtEnd && it.nextBookInSeries != null
+                showSeriesCompletionPrompt = isAtEnd && it.nextBookInSeries != null,
+                returnTarget = updatedReturnTarget
             )
         }
 
@@ -512,6 +527,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             ((clampedPage + 1).toFloat() / validTotal.toFloat() * 100f).coerceIn(0f, 100f)
         }
         val isAtEnd = clampedPage == validTotal - 1
+        val returnTarget = _uiState.value.returnTarget
+        val updatedReturnTarget = if (returnTarget != null && clampedPage == returnTarget.pageIndex) {
+            null
+        } else {
+            returnTarget
+        }
 
         _uiState.update {
             it.copy(
@@ -520,7 +541,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 currentChapterIndex = 0,
                 currentParagraphIndex = clampedPage,
                 progressPercent = pct,
-                showSeriesCompletionPrompt = isAtEnd && it.nextBookInSeries != null
+                showSeriesCompletionPrompt = isAtEnd && it.nextBookInSeries != null,
+                returnTarget = updatedReturnTarget
             )
         }
 
@@ -538,10 +560,28 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun jumpToPosition(
         chapterIndex: Int,
         paragraphIndex: Int = 0,
-        highlightQuery: String = ""
+        highlightQuery: String = "",
+        recordJump: Boolean = true
     ) {
         val state = _uiState.value
+        val priorPageIndex = state.currentPageIndex
+        val priorChapter = state.currentChapterIndex
+        val priorPara = state.currentParagraphIndex
+
         if (state.book?.format == BookFormat.PDF) {
+            val targetPage = paragraphIndex.coerceIn(0, (state.pdfPageCount - 1).coerceAtLeast(0))
+            if (recordJump && targetPage != priorPageIndex) {
+                _uiState.update {
+                    it.copy(
+                        returnTarget = ReaderReturnTarget(
+                            pageIndex = priorPageIndex,
+                            chapterIndex = priorChapter,
+                            paragraphIndex = priorPara,
+                            pageNumber = priorPageIndex + 1
+                        )
+                    )
+                }
+            }
             onPdfPageChanged(paragraphIndex, state.pdfPageCount)
             return
         }
@@ -551,6 +591,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             chapterIndex = chapterIndex,
             paragraphIndex = paragraphIndex
         )
+        if (recordJump && (targetPage != priorPageIndex || chapterIndex != priorChapter)) {
+            _uiState.update {
+                it.copy(
+                    returnTarget = ReaderReturnTarget(
+                        pageIndex = priorPageIndex,
+                        chapterIndex = priorChapter,
+                        paragraphIndex = priorPara,
+                        pageNumber = priorPageIndex + 1
+                    )
+                )
+            }
+        }
         _uiState.update { it.copy(activeHighlightQuery = highlightQuery) }
         onPageChanged(targetPage)
     }
@@ -559,8 +611,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
      * Jumps to a highlight, supporting both paragraph-index and chapter-char-offset highlights.
      */
     fun jumpToHighlight(highlight: HighlightEntity) {
-        val pages = _uiState.value.pages
+        val state = _uiState.value
+        val pages = state.pages
         if (pages.isEmpty()) return
+        val priorPageIndex = state.currentPageIndex
+        val priorChapter = state.currentChapterIndex
+        val priorPara = state.currentParagraphIndex
+
         val byCharOffset = if (highlight.endOffset > highlight.startOffset) {
             pages.indexOfFirst { page ->
                 page.chapterIndex == highlight.chapterIndex &&
@@ -580,7 +637,72 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             byTextMatch >= 0 -> byTextMatch
             else -> ReaderPaginator.findPageIndexForPosition(pages, highlight.chapterIndex, highlight.startOffset)
         }
+
+        if (targetPage >= 0 && targetPage != priorPageIndex) {
+            _uiState.update {
+                it.copy(
+                    returnTarget = ReaderReturnTarget(
+                        pageIndex = priorPageIndex,
+                        chapterIndex = priorChapter,
+                        paragraphIndex = priorPara,
+                        pageNumber = priorPageIndex + 1
+                    ),
+                    activeHighlightQuery = highlight.selectedText
+                )
+            }
+        }
         onPageChanged(targetPage)
+    }
+
+    /**
+     * Called when the user drags the scrub slider in the bottom HUD.
+     */
+    fun scrubToPage(pageIndex: Int) {
+        val state = _uiState.value
+        val priorPageIndex = state.currentPageIndex
+        val priorChapter = state.currentChapterIndex
+        val priorPara = state.currentParagraphIndex
+
+        if (pageIndex != priorPageIndex) {
+            _uiState.update {
+                it.copy(
+                    returnTarget = ReaderReturnTarget(
+                        pageIndex = priorPageIndex,
+                        chapterIndex = priorChapter,
+                        paragraphIndex = priorPara,
+                        pageNumber = priorPageIndex + 1
+                    )
+                )
+            }
+        }
+
+        if (state.book?.format == BookFormat.PDF) {
+            onPdfPageChanged(pageIndex, state.pdfPageCount)
+        } else {
+            onPageChanged(pageIndex)
+        }
+    }
+
+    /**
+     * Snaps the user back to the position they were at before their last jump.
+     */
+    fun returnToPreviousPosition() {
+        val target = _uiState.value.returnTarget ?: return
+        _uiState.update { it.copy(returnTarget = null) }
+        val state = _uiState.value
+        if (state.book?.format == BookFormat.PDF) {
+            onPdfPageChanged(target.pageIndex, state.pdfPageCount)
+        } else {
+            jumpToPosition(
+                chapterIndex = target.chapterIndex,
+                paragraphIndex = target.paragraphIndex,
+                recordJump = false
+            )
+        }
+    }
+
+    fun dismissReturnPrompt() {
+        _uiState.update { it.copy(returnTarget = null) }
     }
 
     fun dismissSeriesCompletionPrompt() {

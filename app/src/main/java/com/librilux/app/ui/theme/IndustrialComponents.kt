@@ -245,31 +245,33 @@ fun TechnicalBadge(
 }
 
 /**
- * Thin industrial progress bar with segmented track and International Orange fill.
+ * Thin industrial progress bar with segmented track and International Orange fill by default.
  */
 @Composable
 fun IndustrialProgressBar(
     progressPercent: Float,
     modifier: Modifier = Modifier,
-    height: Dp = 4.dp
+    height: Dp = 4.dp,
+    barColor: Color? = null,
+    trackColor: Color? = null
 ) {
     val colors = LibriluxTheme.colors
     val fraction = (progressPercent / 100f).coerceIn(0f, 1f)
+    val resolvedTrackColor = trackColor ?: colors.gridLine
+    val resolvedBarColor = barColor ?: if (fraction >= 0.995f) PhosphorGreen else colors.accentOrange
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .background(colors.gridLine)
+            .background(resolvedTrackColor)
     ) {
         if (fraction > 0f) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(fraction)
                     .fillMaxHeight()
-                    .background(
-                        if (fraction >= 0.995f) PhosphorGreen else colors.accentOrange
-                    )
+                    .background(resolvedBarColor)
             )
         }
     }

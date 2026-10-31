@@ -468,7 +468,9 @@ fun ReaderScreen(
                     }
                     IndustrialProgressBar(
                         progressPercent = uiState.progressPercent,
-                        height = 2.dp
+                        height = 2.dp,
+                        barColor = palette.mutedInk,
+                        trackColor = palette.chromeBorder.copy(alpha = 0.5f)
                     )
                 }
             }
@@ -1630,8 +1632,8 @@ private fun ReaderBottomHudBar(
                     onValueChangeFinished = { onScrubToPage(sliderPage.roundToInt()) },
                     valueRange = 0f..(totalPages - 1).toFloat(),
                     colors = SliderDefaults.colors(
-                        thumbColor = palette.accent,
-                        activeTrackColor = palette.accent,
+                        thumbColor = palette.mutedInk,
+                        activeTrackColor = palette.mutedInk,
                         inactiveTrackColor = palette.chromeBorder
                     )
                 )

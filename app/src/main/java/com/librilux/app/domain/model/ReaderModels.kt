@@ -40,7 +40,7 @@ enum class ReaderThemeMode(val label: String) {
 enum class ReaderTextColorPreset(val label: String, val hexColor: String?) {
     DEFAULT("Default", null),
     SOFT_GRAY("Soft Gray", "#C2C2C6"),
-    DIM_GRAY("Dim Gray", "#8E8E93"),
+    DIM_GRAY("Dim Gray", "#ADADAD"),
     WARM_CREAM("Warm Gray", "#D6CEC2"),
     AMBER("Amber", "#D49B54"),
     PURE_WHITE("Pure White", "#FFFFFF")

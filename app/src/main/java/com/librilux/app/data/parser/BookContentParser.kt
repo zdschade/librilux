@@ -98,6 +98,7 @@ object BookContentParser {
     ): ParsedBookContent {
         val textEntries = mutableMapOf<String, ByteArray>()
         val imageAspectRatios = mutableMapOf<String, Float>()
+        val imageDimensions = mutableMapOf<String, Pair<Int, Int>>()
         val cssClassStyles = mutableMapOf<String, Int>()
 
         ZipInputStream(inputStream).use { zis ->
@@ -129,10 +130,17 @@ object BookContentParser {
                             lower.endsWith(".png") ||
                             lower.endsWith(".webp") ||
                             lower.endsWith(".gif") ||
-                            lower.endsWith(".bmp") -> {
+                            lower.endsWith(".bmp") ||
+                            lower.endsWith(".svg") -> {
                             val bytes = readBoundedBytes(zis, maxBytes = 10 * 1024 * 1024)
                             if (bytes != null && bytes.isNotEmpty()) {
-                                val aspect = EpubImageCache.readImageAspectRatio(bytes)
+                                val dims = EpubImageCache.readImageDimensions(bytes)
+                                val aspect = if (dims != null && dims.first > 0 && dims.second > 0) {
+                                    imageDimensions[name] = dims
+                                    (dims.first.toFloat() / dims.second.toFloat()).coerceIn(0.2f, 15.0f)
+                                } else {
+                                    EpubImageCache.readImageAspectRatio(bytes)
+                                }
                                 imageAspectRatios[name] = aspect
                                 EpubImageCache.putCompressedImage(name, bytes)
                             }
@@ -253,7 +261,8 @@ object BookContentParser {
                 html = html,
                 chapterDir = chapterDir,
                 cssClassStyles = cssClassStyles,
-                imageAspectRatios = imageAspectRatios
+                imageAspectRatios = imageAspectRatios,
+                imageDimensions = imageDimensions
             )
             if (extracted.blocks.isEmpty()) continue
 
@@ -620,7 +629,8 @@ object BookContentParser {
         html: String,
         chapterDir: String = "",
         cssClassStyles: Map<String, Int> = emptyMap(),
-        imageAspectRatios: Map<String, Float> = emptyMap()
+        imageAspectRatios: Map<String, Float> = emptyMap(),
+        imageDimensions: Map<String, Pair<Int, Int>> = emptyMap()
     ): HtmlChapterExtract {
         // Parse any local <style> blocks inside this chapter's HTML
         val mergedCss = if (html.contains("<style", ignoreCase = true)) {
@@ -763,11 +773,16 @@ object BookContentParser {
                         flushCurrentParagraph()
                         val resolved = resolveImageEntryPath(rawSrc, chapterDir, imageAspectRatios.keys)
                         val aspect = imageAspectRatios[resolved] ?: 0.75f
+                        val dims = imageDimensions[resolved]
+                        val intrinsicW = dims?.first ?: 0
+                        val intrinsicH = dims?.second ?: 0
                         blocks.add(
                             ChapterBlock(
                                 text = "",
                                 imageEntryPath = resolved,
-                                imageAspectRatio = aspect
+                                imageAspectRatio = aspect,
+                                imageIntrinsicWidth = intrinsicW,
+                                imageIntrinsicHeight = intrinsicH
                             )
                         )
                     }
@@ -903,14 +918,28 @@ object BookContentParser {
 
         flushCurrentParagraph()
 
-        val textParagraphs = blocks.mapNotNull { block ->
+        val cleanedBlocks = mutableListOf<ChapterBlock>()
+        for (block in blocks) {
+            if (block.isAsterism && cleanedBlocks.isNotEmpty() && cleanedBlocks.last().isImage) {
+                // An image block directly precedes a text scene break indicator (* * *).
+                // Remove the redundant preceding image block so the clean *** text indicator
+                // renders directly without leaving a gap!
+                cleanedBlocks.removeAt(cleanedBlocks.lastIndex)
+            } else if (block.isImage && cleanedBlocks.isNotEmpty() && cleanedBlocks.last().isAsterism) {
+                // An image block directly follows a text scene break indicator (* * *).
+                continue
+            }
+            cleanedBlocks.add(block)
+        }
+
+        val textParagraphs = cleanedBlocks.mapNotNull { block ->
             if (block.isImage) null else block.text.takeIf { it.isNotEmpty() }
         }
 
         return HtmlChapterExtract(
             heading = chapterHeading,
             paragraphs = textParagraphs,
-            blocks = blocks,
+            blocks = cleanedBlocks,
             headingAlignOverride = chapterHeadingAlignOverride
         )
     }

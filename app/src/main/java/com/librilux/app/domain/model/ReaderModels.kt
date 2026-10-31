@@ -88,6 +88,15 @@ object RichTextStyles {
 }
 
 /**
+ * Detects whether [text] is a scene-break asterism / ornament indicator (e.g. `* * *`, `***`, `• • •`).
+ */
+fun isAsterismIndicator(text: String): Boolean {
+    val t = text.trim()
+    return t.isNotEmpty() && t.length <= 30 &&
+        t.all { it == '*' || it == ' ' || it == '•' || it == '·' || it == '◆' || it == '-' || it == '—' || it == '~' || it == '_' }
+}
+
+/**
  * A range `[start, end)` within a paragraph's plain text with [styleFlags] from [RichTextStyles].
  */
 @Serializable
@@ -107,10 +116,17 @@ data class ChapterBlock(
     val spans: List<InlineStyleSpan> = emptyList(),
     val imageEntryPath: String? = null,
     val imageAspectRatio: Float = 0.75f,
+    val imageIntrinsicWidth: Int = 0,
+    val imageIntrinsicHeight: Int = 0,
     val isSubheading: Boolean = false,
     val textAlignOverride: String? = null
 ) {
     val isImage: Boolean get() = !imageEntryPath.isNullOrBlank()
+    val isAsterism: Boolean get() = !isImage && isAsterismIndicator(text)
+    val isOrnament: Boolean get() = isImage && (
+        (imageIntrinsicHeight in 1..220 && imageIntrinsicWidth > 0) ||
+        imageAspectRatio >= 2.0f
+    )
 }
 
 /**

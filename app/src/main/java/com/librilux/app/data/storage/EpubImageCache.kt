@@ -68,7 +68,7 @@ object EpubImageCache {
             }
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.also { bmp ->
                 decodedBitmapCache.put(norm, bmp)
@@ -82,17 +82,34 @@ object EpubImageCache {
      */
     fun readImageAspectRatio(bytes: ByteArray): Float {
         readDimensionsFromHeader(bytes)?.let { (w, h) ->
-            if (w > 0 && h > 0) return (w.toFloat() / h.toFloat()).coerceIn(0.25f, 4.0f)
+            if (w > 0 && h > 0) return (w.toFloat() / h.toFloat()).coerceIn(0.2f, 15.0f)
         }
         return runCatching {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             if (opts.outWidth > 0 && opts.outHeight > 0) {
-                (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.25f, 4.0f)
+                (opts.outWidth.toFloat() / opts.outHeight.toFloat()).coerceIn(0.2f, 15.0f)
             } else {
                 0.75f
             }
         }.getOrDefault(0.75f)
+    }
+
+    /**
+     * Fast header inspection to determine natural (width, height) pixel dimensions of an image
+     * without decoding pixels into RAM.
+     */
+    fun readImageDimensions(bytes: ByteArray): Pair<Int, Int>? {
+        readDimensionsFromHeader(bytes)?.let { (w, h) ->
+            if (w > 0 && h > 0) return w to h
+        }
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                opts.outWidth to opts.outHeight
+            } else null
+        }.getOrNull()
     }
 
     internal fun readDimensionsFromHeader(bytes: ByteArray): Pair<Int, Int>? {
@@ -135,6 +152,38 @@ object EpubImageCache {
                     if (segLen < 2) break
                     pos += 2 + segLen
                 }
+            }
+        }
+        // 4. WebP: "RIFF" .... "WEBP"
+        if (bytes.size >= 30 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        ) {
+            if (bytes[12] == 'V'.code.toByte() && bytes[13] == 'P'.code.toByte() &&
+                bytes[14] == '8'.code.toByte() && bytes[15] == 'X'.code.toByte() && bytes.size >= 30
+            ) {
+                val w = 1 + ((bytes[24].toInt() and 0xFF) or ((bytes[25].toInt() and 0xFF) shl 8) or ((bytes[26].toInt() and 0xFF) shl 16))
+                val h = 1 + ((bytes[27].toInt() and 0xFF) or ((bytes[28].toInt() and 0xFF) shl 8) or ((bytes[29].toInt() and 0xFF) shl 16))
+                return w to h
+            }
+        }
+        // 5. SVG: inspect first 2048 characters for viewBox or width/height
+        if (bytes.size > 10) {
+            val headStr = String(bytes.sliceArray(0 until minOf(bytes.size, 2048)), Charsets.UTF_8).lowercase()
+            if (headStr.contains("<svg")) {
+                val viewBoxMatch = Regex("""viewbox\s*=\s*["']\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)""").find(headStr)
+                if (viewBoxMatch != null) {
+                    val w = viewBoxMatch.groupValues[3].toFloatOrNull()?.toInt() ?: 0
+                    val h = viewBoxMatch.groupValues[4].toFloatOrNull()?.toInt() ?: 0
+                    if (w > 0 && h > 0) return w to h
+                }
+                val wMatch = Regex("""width\s*=\s*["']\s*(\d+)""").find(headStr)
+                val hMatch = Regex("""height\s*=\s*["']\s*(\d+)""").find(headStr)
+                val w = wMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val h = hMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                if (w > 0 && h > 0) return w to h
             }
         }
         return null

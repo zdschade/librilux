@@ -5,9 +5,11 @@ import com.librilux.app.domain.ReaderPaginator
 import com.librilux.app.domain.model.BookChapter
 import com.librilux.app.domain.model.BookFormat
 import com.librilux.app.domain.model.BookItem
+import com.librilux.app.domain.model.ChapterBlock
 import com.librilux.app.domain.model.ReaderSettings
 import com.librilux.app.domain.model.RichTextStyles
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -201,6 +203,72 @@ class Stage2ReaderTest {
         val nextAfter8 = ReaderPaginator.findNextBookInSeries(book8, listOf(book12, book8, book9))
         assertNotNull(nextAfter8)
         assertEquals(2L, nextAfter8?.id)
+    }
+
+    @Test
+    fun `BookContentParser preserves asterism scene break indicator and removes redundant preceding dummy image`() {
+        val html = """
+            <html><body>
+              <h1>Chapter 19</h1>
+              <p>Just don't blow her up.</p>
+              <p class="scenebreak"><img src="images/divider.png"/></p>
+              <p class="asterism">* * *</p>
+              <p>As much as I dislike the Mudskippers</p>
+            </body></html>
+        """.trimIndent()
+        val extract = BookContentParser.extractHtmlHeadingAndParagraphs(
+            html = html,
+            imageAspectRatios = mapOf("images/divider.png" to 3.35f),
+            imageDimensions = mapOf("images/divider.png" to (288 to 86))
+        )
+
+        assertEquals("Chapter 19", extract.heading)
+
+        // The * * * scene break indicator MUST be retained!
+        val asterismBlock = extract.blocks.firstOrNull { it.text.trim() == "* * *" }
+        assertNotNull(asterismBlock)
+
+        // The redundant dummy image preceding * * * should be cleanly removed so it leaves no gap
+        val imgBlock = extract.blocks.firstOrNull { it.isImage }
+        assertTrue(imgBlock == null)
+
+        val nextPara = extract.blocks.last { !it.isImage }
+        assertTrue(nextPara.text.contains("As much as I dislike the Mudskippers"))
+    }
+
+    @Test
+    fun `ReaderPaginator budgets compact height for ornament dividers and does not leave huge gap`() {
+        val ornamentBlock = ChapterBlock(
+            text = "",
+            imageEntryPath = "images/divider.png",
+            imageAspectRatio = 3.35f,
+            imageIntrinsicWidth = 288,
+            imageIntrinsicHeight = 86
+        )
+        val heightPx = ReaderPaginator.calculateImageBudgetHeightPx(
+            block = ornamentBlock,
+            usableWidthPx = 960,
+            usableHeightPx = 1800,
+            safeAspect = 3.35f
+        )
+        // Should be compact (~86px), nowhere near 1350px!
+        assertEquals(86, heightPx)
+
+        // Full illustration test
+        val illustrationBlock = ChapterBlock(
+            text = "",
+            imageEntryPath = "images/map.png",
+            imageAspectRatio = 1.0f,
+            imageIntrinsicWidth = 1200,
+            imageIntrinsicHeight = 1200
+        )
+        val illustHeightPx = ReaderPaginator.calculateImageBudgetHeightPx(
+            block = illustrationBlock,
+            usableWidthPx = 960,
+            usableHeightPx = 1800,
+            safeAspect = 1.0f
+        )
+        assertTrue(illustHeightPx in 500..990)
     }
 
     private fun sampleSeriesBook(id: Long, title: String, idx: Double) = BookItem(

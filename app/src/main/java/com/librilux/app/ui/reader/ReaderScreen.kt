@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -926,8 +927,10 @@ private fun ReflowablePagedViewport(
                             epubUriString = epubUriString,
                             entryPath = para.imageEntryPath ?: "",
                             aspectRatio = para.imageAspectRatio,
-                            maxHeightDp = viewportHeightDp * 0.76f,
-                            accentColor = palette.accent,
+                            intrinsicWidth = para.imageIntrinsicWidth,
+                            intrinsicHeight = para.imageIntrinsicHeight,
+                            maxHeightDp = viewportHeightDp * 0.55f,
+                            palette = palette,
                             onTapZone = { normX ->
                                 when {
                                     normX < 0.28f -> turnToPrevPage()
@@ -959,6 +962,7 @@ private fun ReflowablePagedViewport(
                             para.isContinuationFromPreviousPage -> bodyContinuationStyle
                             else -> bodyFirstLineStyle
                         }
+                        val isAsterism = para.isAsterism
                         val paraStyle = when {
                             para.isSubheading -> {
                                 val subAlign = when (para.textAlignOverride) {
@@ -968,7 +972,7 @@ private fun ReflowablePagedViewport(
                                 }
                                 baseParaStyle.copy(textAlign = subAlign)
                             }
-                            para.textAlignOverride == "CENTER" -> baseParaStyle.copy(
+                            isAsterism || para.textAlignOverride == "CENTER" -> baseParaStyle.copy(
                                 textAlign = TextAlign.Center,
                                 textIndent = TextIndent.None
                             )
@@ -1136,6 +1140,8 @@ private fun ReflowableInfiniteScrollViewport(
                             charEndInChapter = baseChar + block.text.length,
                             imageEntryPath = block.imageEntryPath,
                             imageAspectRatio = block.imageAspectRatio,
+                            imageIntrinsicWidth = block.imageIntrinsicWidth,
+                            imageIntrinsicHeight = block.imageIntrinsicHeight,
                             isChapterTitle = false,
                             isSubheading = block.isSubheading
                         )
@@ -1216,8 +1222,10 @@ private fun ReflowableInfiniteScrollViewport(
                         epubUriString = epubUriString,
                         entryPath = para.imageEntryPath ?: "",
                         aspectRatio = para.imageAspectRatio,
-                        maxHeightDp = viewportHeightDp * 0.76f,
-                        accentColor = palette.accent,
+                        intrinsicWidth = para.imageIntrinsicWidth,
+                        intrinsicHeight = para.imageIntrinsicHeight,
+                        maxHeightDp = viewportHeightDp * 0.55f,
+                        palette = palette,
                         onTapZone = { onToggleHud() }
                     )
                 }
@@ -1246,6 +1254,7 @@ private fun ReflowableInfiniteScrollViewport(
                         uiState.highlights.filter { it.chapterIndex == para.chapterIndex }
                     }
                     val baseStyle = if (para.isSubheading) subheadingTextStyle else bodyFirstLineStyle
+                    val isAsterism = para.isAsterism
                     val effectiveStyle = when {
                         para.isSubheading -> {
                             val subAlign = when (para.textAlignOverride) {
@@ -1255,7 +1264,7 @@ private fun ReflowableInfiniteScrollViewport(
                             }
                             baseStyle.copy(textAlign = subAlign)
                         }
-                        para.textAlignOverride == "CENTER" -> baseStyle.copy(
+                        isAsterism || para.textAlignOverride == "CENTER" -> baseStyle.copy(
                             textAlign = TextAlign.Center,
                             textIndent = TextIndent.None
                         )
@@ -1399,8 +1408,10 @@ private fun EpubEmbeddedImage(
     epubUriString: String,
     entryPath: String,
     aspectRatio: Float,
+    intrinsicWidth: Int = 0,
+    intrinsicHeight: Int = 0,
     maxHeightDp: Dp,
-    accentColor: Color,
+    palette: ReaderSurfacePalette,
     onTapZone: (normalizedX: Float) -> Unit
 ) {
     val context = LocalContext.current
@@ -1418,12 +1429,23 @@ private fun EpubEmbeddedImage(
         }
     }
 
-    val safeAspect = aspectRatio.coerceIn(0.3f, 3.5f)
+    // If loading completed and no bitmap was retrieved (unsupported, missing, or corrupt),
+    // collapse to 0 height so it never leaves a huge blank void!
+    if (finishedLoading && bitmap == null) {
+        Spacer(modifier = Modifier.height(0.dp))
+        return
+    }
+
+    val safeAspect = aspectRatio.coerceIn(0.2f, 15.0f)
+    val isWideDivider = safeAspect >= 2.0f || (intrinsicHeight in 1..220 && safeAspect >= 1.5f)
+    val isDarkTheme = (palette.background.red * 0.299f + palette.background.green * 0.587f + palette.background.blue * 0.114f) < 0.5f
+    val loaded = bitmap
+    val hasAlpha = loaded?.hasAlpha() ?: true
+    val density = LocalDensity.current
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = maxHeightDp)
-            .aspectRatio(safeAspect, matchHeightConstraintsFirst = false)
             .pointerInput(entryPath) {
                 detectTapGestures { tapPos ->
                     val normX = if (size.width > 0) tapPos.x / size.width.toFloat() else 0.5f
@@ -1432,16 +1454,80 @@ private fun EpubEmbeddedImage(
             },
         contentAlignment = Alignment.Center
     ) {
-        val loaded = bitmap
         if (loaded != null) {
-            Image(
-                bitmap = loaded.asImageBitmap(),
-                contentDescription = entryPath.substringAfterLast('/'),
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (isWideDivider) {
+                val intrinsicWidthDp = if (intrinsicWidth > 0) with(density) { intrinsicWidth.toDp() } else 120.dp
+                val cardWidthDp = intrinsicWidthDp.coerceIn(80.dp, 200.dp)
+                val cardHeightDp = (cardWidthDp / safeAspect).coerceIn(24.dp, 48.dp)
+
+                if (isDarkTheme && hasAlpha) {
+                    Box(
+                        modifier = Modifier
+                            .width(cardWidthDp + 24.dp)
+                            .height(cardHeightDp + 16.dp)
+                            .background(Color(0xFFC7BFBF), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = loaded.asImageBitmap(),
+                            contentDescription = entryPath.substringAfterLast('/'),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(cardHeightDp)
+                        )
+                    }
+                } else {
+                    Image(
+                        bitmap = loaded.asImageBitmap(),
+                        contentDescription = entryPath.substringAfterLast('/'),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .width(cardWidthDp)
+                            .height(cardHeightDp)
+                    )
+                }
+            } else {
+                val containerModifier = if (isDarkTheme && hasAlpha) {
+                    Modifier
+                        .fillMaxWidth(0.92f)
+                        .heightIn(max = maxHeightDp)
+                        .background(Color(0xFFC7BFBF), RoundedCornerShape(4.dp))
+                        .padding(8.dp)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxHeightDp)
+                }
+
+                Box(
+                    modifier = containerModifier,
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = loaded.asImageBitmap(),
+                        contentDescription = entryPath.substringAfterLast('/'),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(safeAspect, matchHeightConstraintsFirst = false)
+                    )
+                }
+            }
         } else if (!finishedLoading) {
-            CircularProgressIndicator(color = accentColor)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isWideDivider) 40.dp else 120.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = palette.accent,
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp
+                )
+            }
         }
     }
 }

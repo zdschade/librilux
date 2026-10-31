@@ -18,6 +18,7 @@ import com.librilux.app.domain.model.InlineStyleSpan
 import com.librilux.app.domain.model.ReaderFontFamily
 import com.librilux.app.domain.model.ReaderSettings
 import com.librilux.app.domain.model.RichTextStyles
+import com.librilux.app.domain.model.isAsterismIndicator
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -38,6 +39,8 @@ data class PageParagraph(
     val charEndInChapter: Int = text.length,
     val imageEntryPath: String? = null,
     val imageAspectRatio: Float = 0.75f,
+    val imageIntrinsicWidth: Int = 0,
+    val imageIntrinsicHeight: Int = 0,
     val isChapterTitle: Boolean = false,
     val isSubheading: Boolean = false,
     val textAlignOverride: String? = null,
@@ -45,6 +48,11 @@ data class PageParagraph(
     val continuesOnNextPage: Boolean = false
 ) {
     val isImage: Boolean get() = !imageEntryPath.isNullOrBlank()
+    val isAsterism: Boolean get() = !isImage && isAsterismIndicator(text)
+    val isOrnament: Boolean get() = isImage && (
+        (imageIntrinsicHeight in 1..220 && imageIntrinsicWidth > 0) ||
+        imageAspectRatio >= 2.0f
+    )
 }
 
 /**
@@ -145,15 +153,19 @@ object ReaderPaginator {
 
                 // Embedded image block
                 if (block.isImage) {
-                    val safeAspect = block.imageAspectRatio.coerceIn(0.3f, 3.5f)
-                    val naturalImgHeightPx = (usableWidthPx.toFloat() / safeAspect).toInt()
-                        .coerceIn(usableHeightPx / 6, (usableHeightPx * 0.76f).toInt())
+                    val safeAspect = block.imageAspectRatio.coerceIn(0.2f, 15.0f)
+                    val naturalImgHeightPx = calculateImageBudgetHeightPx(
+                        block = block,
+                        usableWidthPx = usableWidthPx,
+                        usableHeightPx = usableHeightPx,
+                        safeAspect = safeAspect
+                    )
                     val gapBefore = if (currentPageParas.isEmpty()) 0 else paraGapPx
                     val remainingPx = usableHeightPx - usedHeightPx - gapBefore
 
                     if (currentPageParas.isNotEmpty() &&
                         !currentPageParas.all { it.isChapterTitle } &&
-                        remainingPx < min(naturalImgHeightPx, (usableHeightPx * 0.42f).toInt())
+                        remainingPx < naturalImgHeightPx
                     ) {
                         flushPage(filledScreen = false)
                     }
@@ -167,7 +179,9 @@ object ReaderPaginator {
                             charStartInChapter = blockBaseCharInChapter,
                             charEndInChapter = blockBaseCharInChapter,
                             imageEntryPath = block.imageEntryPath,
-                            imageAspectRatio = block.imageAspectRatio
+                            imageAspectRatio = block.imageAspectRatio,
+                            imageIntrinsicWidth = block.imageIntrinsicWidth,
+                            imageIntrinsicHeight = block.imageIntrinsicHeight
                         )
                     )
                     usedHeightPx += gapAfterFlush + naturalImgHeightPx
@@ -191,9 +205,10 @@ object ReaderPaginator {
 
                 while (remainingText.isNotEmpty()) {
                     val isContinuation = sliceOffsetInPara > 0
+                    val isAsterism = isAsterismIndicator(fullText)
                     val activeStyle = when {
                         block.isSubheading -> subheadingStyle
-                        isContinuation -> bodyContinuationStyle
+                        isContinuation || isAsterism -> bodyContinuationStyle
                         else -> bodyFirstLineStyle
                     }
 
@@ -225,7 +240,7 @@ object ReaderPaginator {
                                 charStartInChapter = startInChap,
                                 charEndInChapter = startInChap + remainingText.length,
                                 isSubheading = block.isSubheading,
-                                textAlignOverride = block.textAlignOverride,
+                                textAlignOverride = block.textAlignOverride ?: if (isAsterism) "CENTER" else null,
                                 isContinuationFromPreviousPage = isContinuation,
                                 continuesOnNextPage = false
                             )
@@ -856,5 +871,45 @@ object ReaderPaginator {
         )
         val pos = ordered.indexOfFirst { it.id == enrichedCurrent.id }
         return if (pos >= 0 && pos + 1 < ordered.size) ordered[pos + 1] else null
+    }
+
+    /**
+     * Calculates realistic pixel height budget for an embedded image block.
+     * Prevents wide scene-divider ornaments, flourishes, and small icons from expanding
+     * into giant empty boxes, while allowing full-width illustrations to scale gracefully.
+     */
+    internal fun calculateImageBudgetHeightPx(
+        block: ChapterBlock,
+        usableWidthPx: Int,
+        usableHeightPx: Int,
+        safeAspect: Float
+    ): Int {
+        val intrinsicW = block.imageIntrinsicWidth
+        val intrinsicH = block.imageIntrinsicHeight
+
+        // 1. Wide divider ornament (aspect ratio >= 2.0 or compact height with aspect >= 1.5)
+        if (safeAspect >= 2.0f || (intrinsicH in 1..220 && intrinsicW > 0 && safeAspect >= 1.5f)) {
+            val displayWidthPx = if (intrinsicW in 1..(usableWidthPx * 4 / 10)) {
+                intrinsicW
+            } else {
+                (usableWidthPx * 0.38f).toInt()
+            }
+            val computedH = if (intrinsicH in 24..120 && displayWidthPx == intrinsicW) {
+                intrinsicH
+            } else {
+                Math.round(displayWidthPx / safeAspect).toInt()
+            }
+            return computedH.coerceIn(24, 120)
+        }
+
+        // 2. Small square/icon ornament (e.g. fleur-de-lis, intrinsic size <= 160px)
+        if (intrinsicH in 1..160 && intrinsicW in 1..160) {
+            return intrinsicH.coerceIn(24, 120)
+        }
+
+        // 3. Full-width illustration
+        val maxIllustrationHeightPx = (usableHeightPx * 0.55f).toInt()
+        val scaledHeight = (usableWidthPx.toFloat() / safeAspect).toInt()
+        return scaledHeight.coerceIn((usableHeightPx * 0.15f).toInt(), maxIllustrationHeightPx)
     }
 }

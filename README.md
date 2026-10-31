@@ -1,26 +1,22 @@
-# LIBRILUX // Android eReader
+# LibriLUX - A new but not very different EReader for Android
 
-A fast, lightweight, native Android eReader written in Kotlin and Jetpack Compose with an industrial design language inspired by **Nothing** and **Teenage Engineering**.
+A fast, lightweight, native Android eReader written in Kotlin and Jetpack Compose. Supports OPDS libraries and a handful of third party integrations. Created because I wasn't 100% happy with any existing solutions, so I slopped together my own.
 
-## Core Architectural Principles
-- **Zero App-Private Book Storage**: Books are never stored in internal app-private storage (`filesDir`/`cacheDir`). You designate a **Book Storage Directory** on your device where you can drop books to sync directly, and where imported/OPDS books are automatically organized into `<LibraryRoot>/<Author>/<Title>/` with `cover.jpg` saved alongside them.
-- **Minimal Dependencies & Native Parsers**: Zero bloated third-party reader SDKs. Uses lightweight native parsers for `EPUB`, `MOBI`, `AZW`, `AZW3` (KF8), `PDF`, `TXT`, and `HTML`.
-- **Strict Network Boundary**: Network is used strictly for Stage 4 integrations (OPDS, ShelfMark, StoryGraph, Goodreads).
+> [!IMPORTANT]
+> This app was 100% vibe coded, originally only for my own purposes. Functionality may be inconsistent, source code may be slop. Proceed at your own risk.
 
-## Staged Build Status
-1. **Stage 1: Library (Completed)**
-   - Industrial UI in Dark Mode (default) and Warm Paper Light Mode
-   - Designated Library Folder selection & recursive folder sync
-   - Copy-import external book files from device into `<LibraryRoot>/<Author>/<Title>/`
-   - Native metadata & cover extraction (`EPUB`, `MOBI`, `AZW`, `AZW3`, `PDF`, `TXT`, `HTML`)
-   - Sort by `Title`, `Author`, `Last Read`, `Release Date` (ASC / DESC)
-   - `Group by Series` mode with Series drill-down and intra-series sorting (`Series Order`, `Release Date`, `Title`, `Last Read`)
-   - Many-to-many Custom Shelves for books and entire series
-   - Full Book Spec & Metadata Editor (Title, Author, Series Name, Series `#`, Release Date, Shelves, Progress)
-   - Remove Book dialog with toggles to remove from database only vs. delete file from storage, and keep reading progress/annotations
-2. **Stage 2: Reader (Next Stage)**
-3. **Stage 3: Settings & Data Backup**
-4. **Stage 4: Integrations (OPDS, ShelfMark, StoryGraph, Goodreads)**
+## Key Features:
+- Your standard library and reader.
+- Grouping by series, custom shelves.
+- Bookmarks, highlighting, search in text.
+- A good handful of reader customization options. Text color presets, font size, hypenation, margins, etc.
+- OPDS Support.
+- Shelfmark Support.
+- Data export/import and automatic backups.
+- StoryGraph and GoodReads progress export.
+- Point to a dedicated books folder and sync with it.
 
-See [AGENTS.md](AGENTS.md) for detailed technical documentation and handover notes for future models/agents.
-
+If you don't like this EReader, feel free to fork or submit a PR. Additionally, you may want to check out these other great readers:
+- eBoox
+- Moon+ Reader
+- Lithium

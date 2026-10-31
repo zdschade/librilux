@@ -267,7 +267,8 @@ object BookContentParser {
                     index = chapterIndex,
                     title = chapterTitle,
                     paragraphs = extracted.paragraphs,
-                    blocks = extracted.blocks
+                    blocks = extracted.blocks,
+                    headingAlignOverride = extracted.headingAlignOverride
                 )
             )
         }
@@ -574,7 +575,8 @@ object BookContentParser {
                     index = idx,
                     title = title,
                     paragraphs = extracted.paragraphs,
-                    blocks = extracted.blocks
+                    blocks = extracted.blocks,
+                    headingAlignOverride = extracted.headingAlignOverride
                 )
             )
         }
@@ -597,7 +599,8 @@ object BookContentParser {
     internal data class HtmlChapterExtract(
         val heading: String?,
         val paragraphs: List<String>,
-        val blocks: List<ChapterBlock> = emptyList()
+        val blocks: List<ChapterBlock> = emptyList(),
+        val headingAlignOverride: String? = null
     )
 
     private data class StyleFrame(
@@ -632,11 +635,13 @@ object BookContentParser {
 
         val blocks = mutableListOf<ChapterBlock>()
         var chapterHeading: String? = null
+        var chapterHeadingAlignOverride: String? = null
 
         val currentText = StringBuilder(256)
         val currentSpans = mutableListOf<InlineStyleSpan>()
         val styleStack = ArrayDeque<StyleFrame>()
         var currentBlockIsSubheading = false
+        var currentBlockAlignOverride: String? = null
         var inHeadingLevel = 0
         val headingBuilder = StringBuilder()
 
@@ -650,6 +655,7 @@ object BookContentParser {
                 currentSpans.clear()
                 styleStack.clear()
                 currentBlockIsSubheading = false
+                currentBlockAlignOverride = null
                 lastWasSpace = true
                 return
             }
@@ -681,7 +687,8 @@ object BookContentParser {
                     ChapterBlock(
                         text = finalString,
                         spans = adjustedSpans,
-                        isSubheading = currentBlockIsSubheading
+                        isSubheading = currentBlockIsSubheading,
+                        textAlignOverride = currentBlockAlignOverride
                     )
                 )
             }
@@ -690,6 +697,7 @@ object BookContentParser {
             currentSpans.clear()
             styleStack.clear()
             currentBlockIsSubheading = false
+            currentBlockAlignOverride = null
             lastWasSpace = true
         }
 
@@ -786,6 +794,7 @@ object BookContentParser {
                             val hText = headingBuilder.toString().trim()
                             if (hText.length in 1..120) {
                                 chapterHeading = hText
+                                chapterHeadingAlignOverride = currentBlockAlignOverride
                             }
                         }
                         inHeadingLevel = 0
@@ -793,6 +802,14 @@ object BookContentParser {
                         flushCurrentParagraph()
                     } else {
                         flushCurrentParagraph()
+                        val tagDefaultFlags = mergedCss["tag:$localTagName"] ?: 0
+                        val attrFlags = tagDefaultFlags or extractStyleFlagsFromAttributes(attrString, mergedCss)
+                        currentBlockAlignOverride = when {
+                            (attrFlags and RichTextStyles.ALIGN_LEFT) != 0 -> "LEFT"
+                            (attrFlags and RichTextStyles.ALIGN_RIGHT) != 0 -> "RIGHT"
+                            (attrFlags and RichTextStyles.ALIGN_CENTER) != 0 -> "CENTER"
+                            else -> null
+                        }
                         if (localTagName.length == 2 && localTagName[0] == 'h' && localTagName[1] in '1'..'6') {
                             inHeadingLevel = localTagName[1] - '0'
                             currentBlockIsSubheading = true
@@ -802,7 +819,6 @@ object BookContentParser {
                         } else if (localTagName == "pre") {
                             styleStack.addLast(StyleFrame(localTagName, RichTextStyles.MONOSPACE, 0))
                         }
-                        val attrFlags = extractStyleFlagsFromAttributes(attrString, mergedCss)
                         if (attrFlags != 0) {
                             styleStack.addLast(StyleFrame(localTagName, attrFlags, 0))
                         }
@@ -888,7 +904,8 @@ object BookContentParser {
         return HtmlChapterExtract(
             heading = chapterHeading,
             paragraphs = textParagraphs,
-            blocks = blocks
+            blocks = blocks,
+            headingAlignOverride = chapterHeadingAlignOverride
         )
     }
 
@@ -928,6 +945,12 @@ object BookContentParser {
                     val className = clsMatch.groupValues[1].lowercase()
                     outClassStyles[className] = (outClassStyles[className] ?: 0) or flags
                 }
+                for (sel in selectors.split(',')) {
+                    val cleanSel = sel.trim().lowercase()
+                    if (cleanSel in listOf("h1", "h2", "h3", "h4", "h5", "h6")) {
+                        outClassStyles["tag:$cleanSel"] = (outClassStyles["tag:$cleanSel"] ?: 0) or flags
+                    }
+                }
             }
         }
     }
@@ -953,6 +976,14 @@ object BookContentParser {
                 if (lower.contains("underline")) {
                     flags = flags or RichTextStyles.UNDERLINE
                 }
+            }
+        }
+        val alignAttr = extractAttributeValue(attrString, "align")?.lowercase()
+        if (!alignAttr.isNullOrBlank()) {
+            when (alignAttr) {
+                "left", "start" -> flags = flags or RichTextStyles.ALIGN_LEFT
+                "center", "middle" -> flags = flags or RichTextStyles.ALIGN_CENTER
+                "right", "end" -> flags = flags or RichTextStyles.ALIGN_RIGHT
             }
         }
         val styleAttr = extractAttributeValue(attrString, "style")
@@ -989,6 +1020,20 @@ object BookContentParser {
         }
         if (lowerStyleBody.contains("monospace") || lowerStyleBody.contains("courier")) {
             flags = flags or RichTextStyles.MONOSPACE
+        }
+        if (lowerStyleBody.contains("text-align")) {
+            val afterAlign = lowerStyleBody.substringAfter("text-align").substringBefore(';')
+            when {
+                afterAlign.contains("left") || afterAlign.contains("start") -> {
+                    flags = flags or RichTextStyles.ALIGN_LEFT
+                }
+                afterAlign.contains("right") || afterAlign.contains("end") -> {
+                    flags = flags or RichTextStyles.ALIGN_RIGHT
+                }
+                afterAlign.contains("center") -> {
+                    flags = flags or RichTextStyles.ALIGN_CENTER
+                }
+            }
         }
         return flags
     }

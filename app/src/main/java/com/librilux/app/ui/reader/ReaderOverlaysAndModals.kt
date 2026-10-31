@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -37,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -56,6 +58,7 @@ import com.librilux.app.domain.model.ReaderFontWeight
 import com.librilux.app.domain.model.ReaderScrollMode
 import com.librilux.app.domain.model.ReaderSettings
 import com.librilux.app.domain.model.ReaderTextAlign
+import com.librilux.app.domain.model.ReaderTextColorPreset
 import com.librilux.app.domain.model.ReaderThemeMode
 import com.librilux.app.ui.library.IndustrialTextField
 import com.librilux.app.ui.library.IndustrialToggleRow
@@ -67,6 +70,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private enum class ReaderSettingsSubmenu {
+    NONE,
+    MARGINS,
+    PARAGRAPH
+}
+
 /**
  * In-Reader Typography, Theme, and Layout Settings Modal.
  */
@@ -76,6 +85,8 @@ fun ReaderSettingsModal(
     isPdf: Boolean,
     onDismiss: () -> Unit,
     onSelectTheme: (ReaderThemeMode) -> Unit,
+    onSelectTextColorPreset: (ReaderTextColorPreset) -> Unit,
+    onChangeTextBrightness: (Int) -> Unit,
     onSelectScrollMode: (ReaderScrollMode) -> Unit,
     onSelectFontFamily: (ReaderFontFamily) -> Unit,
     onSelectFontWeight: (ReaderFontWeight) -> Unit,
@@ -89,11 +100,14 @@ fun ReaderSettingsModal(
     onSelectTextAlign: (ReaderTextAlign) -> Unit,
     onToggleHyphenation: (Boolean) -> Unit,
     onToggleFirstLineIndent: (Boolean) -> Unit,
+    onToggleBreakParagraphs: (Boolean) -> Unit,
     onToggleImmersiveFullscreen: (Boolean) -> Unit,
     onTogglePdfInvert: (Boolean) -> Unit
 ) {
     val colors = LibriluxTheme.colors
-    var showMarginsSubmenu by remember { mutableStateOf(false) }
+    val config = LocalConfiguration.current
+    val maxModalHeightDp = (config.screenHeightDp * 0.85f).coerceAtLeast(380f).dp
+    var activeSubmenu by remember { mutableStateOf(ReaderSettingsSubmenu.NONE) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -102,6 +116,7 @@ fun ReaderSettingsModal(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
+                .heightIn(max = maxModalHeightDp)
                 .border(1.dp, colors.inkPrimary, RoundedCornerShape(2.dp)),
             color = colors.surface,
             shape = RoundedCornerShape(2.dp)
@@ -109,280 +124,348 @@ fun ReaderSettingsModal(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (showMarginsSubmenu) {
-                    // --- Page Margins Submenu ---
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                // Pinned Header Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (activeSubmenu != ReaderSettingsSubmenu.NONE) {
                         IndustrialButton(
                             text = "← Back",
-                            onClick = { showMarginsSubmenu = false }
-                        )
-                        Text(
-                            text = "Page Margins",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.inkPrimary
-                        )
-                        IndustrialButton(text = "Done", onClick = onDismiss)
-                    }
-
-                    DotMatrixDivider()
-
-                    SettingSectionLabel("Presets")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OptionChip(
-                            label = "Compact",
-                            selected = settings.horizontalMarginDp == 12 && settings.topMarginDp == 4 && settings.bottomMarginDp == 4,
-                            onClick = { onApplyMarginPreset(12, 4, 4) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        OptionChip(
-                            label = "Default",
-                            selected = settings.horizontalMarginDp == 20 && settings.topMarginDp == 12 && settings.bottomMarginDp == 12,
-                            onClick = { onApplyMarginPreset(20, 12, 12) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        OptionChip(
-                            label = "Spacious",
-                            selected = settings.horizontalMarginDp == 32 && settings.topMarginDp == 24 && settings.bottomMarginDp == 24,
-                            onClick = { onApplyMarginPreset(32, 24, 24) },
-                            modifier = Modifier.weight(1f)
+                            onClick = { activeSubmenu = ReaderSettingsSubmenu.NONE }
                         )
                     }
-
-                    SettingSliderRow(
-                        label = "Side Margins",
-                        valueText = "${settings.horizontalMarginDp} dp",
-                        value = settings.horizontalMarginDp.toFloat(),
-                        valueRange = 8f..48f,
-                        onValueChange = { onChangeMargins(it.roundToInt()) },
-                        onDecrement = { onChangeMargins(settings.horizontalMarginDp - 4) },
-                        onIncrement = { onChangeMargins(settings.horizontalMarginDp + 4) }
+                    Text(
+                        text = when (activeSubmenu) {
+                            ReaderSettingsSubmenu.NONE -> "Reader Settings"
+                            ReaderSettingsSubmenu.MARGINS -> "Page Margins"
+                            ReaderSettingsSubmenu.PARAGRAPH -> "Paragraph Settings"
+                        },
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = colors.inkPrimary
                     )
+                    IndustrialButton(text = "Done", onClick = onDismiss)
+                }
 
-                    SettingSliderRow(
-                        label = "Top Margin",
-                        valueText = "${settings.topMarginDp} dp",
-                        value = settings.topMarginDp.toFloat(),
-                        valueRange = 0f..64f,
-                        onValueChange = { onChangeTopMargin(it.roundToInt()) },
-                        onDecrement = { onChangeTopMargin(settings.topMarginDp - 4) },
-                        onIncrement = { onChangeTopMargin(settings.topMarginDp + 4) }
-                    )
+                DotMatrixDivider()
 
-                    SettingSliderRow(
-                        label = "Bottom Margin",
-                        valueText = "${settings.bottomMarginDp} dp",
-                        value = settings.bottomMarginDp.toFloat(),
-                        valueRange = 0f..64f,
-                        onValueChange = { onChangeBottomMargin(it.roundToInt()) },
-                        onDecrement = { onChangeBottomMargin(settings.bottomMarginDp - 4) },
-                        onIncrement = { onChangeBottomMargin(settings.bottomMarginDp + 4) }
-                    )
-                } else {
-                    // --- Main Reader Settings ---
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Reader Settings",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.inkPrimary
-                        )
-                        IndustrialButton(text = "Done", onClick = onDismiss)
-                    }
-
-                    DotMatrixDivider()
-
-                    // 1. Reader Theme
-                    SettingSectionLabel("Theme")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ReaderThemeMode.entries.forEach { mode ->
-                            OptionChip(
-                                label = mode.label,
-                                selected = settings.themeMode == mode,
-                                onClick = { onSelectTheme(mode) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    // 2. Scroll Style (Paged vs Infinite Scroll)
-                    SettingSectionLabel("Scroll Style")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ReaderScrollMode.entries.forEach { mode ->
-                            OptionChip(
-                                label = mode.label,
-                                selected = settings.scrollMode == mode,
-                                onClick = { onSelectScrollMode(mode) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    if (isPdf) {
-                        IndustrialToggleRow(
-                            checked = settings.pdfInvertInDarkMode,
-                            onCheckedChange = onTogglePdfInvert,
-                            title = "Invert PDF colors in dark mode",
-                            subtitle = "Renders white PDF pages as dark pages."
-                        )
-                        IndustrialToggleRow(
-                            checked = settings.immersiveFullscreen,
-                            onCheckedChange = onToggleImmersiveFullscreen,
-                            title = "Hide status and navigation bars",
-                            subtitle = "Fullscreen reading mode (swipe from screen edge to peek system bars)."
-                        )
-                    } else {
-                        // 3. Font Family
-                        SettingSectionLabel("Font")
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ReaderFontFamily.entries.forEach { fam ->
-                                OptionChip(
-                                    label = fam.label,
-                                    selected = settings.fontFamily == fam,
-                                    onClick = { onSelectFontFamily(fam) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        // 4. Font Style / Weight
-                        SettingSectionLabel("Font Weight")
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ReaderFontWeight.entries.forEach { weight ->
-                                OptionChip(
-                                    label = weight.label,
-                                    selected = settings.fontWeight == weight,
-                                    onClick = { onSelectFontWeight(weight) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        // 5. Text Size
-                        SettingSliderRow(
-                            label = "Text Size",
-                            valueText = "${settings.fontSizeSp.roundToInt()} sp",
-                            value = settings.fontSizeSp,
-                            valueRange = 12f..32f,
-                            onValueChange = onChangeFontSize,
-                            onDecrement = { onChangeFontSize(settings.fontSizeSp - 1f) },
-                            onIncrement = { onChangeFontSize(settings.fontSizeSp + 1f) }
-                        )
-
-                        // 6. Line Spacing
-                        SettingSliderRow(
-                            label = "Line Spacing",
-                            valueText = "%.2fx".format(settings.lineHeightMultiplier),
-                            value = settings.lineHeightMultiplier,
-                            valueRange = 1.1f..2.2f,
-                            onValueChange = onChangeLineHeight,
-                            onDecrement = { onChangeLineHeight(settings.lineHeightMultiplier - 0.1f) },
-                            onIncrement = { onChangeLineHeight(settings.lineHeightMultiplier + 0.1f) }
-                        )
-
-                        // 7. Paragraph Spacing
-                        SettingSliderRow(
-                            label = "Paragraph Spacing",
-                            valueText = "${settings.paragraphSpacingDp} dp",
-                            value = settings.paragraphSpacingDp.toFloat(),
-                            valueRange = 0f..24f,
-                            onValueChange = { onChangeParagraphSpacing(it.roundToInt()) },
-                            onDecrement = { onChangeParagraphSpacing(settings.paragraphSpacingDp - 2) },
-                            onIncrement = { onChangeParagraphSpacing(settings.paragraphSpacingDp + 2) }
-                        )
-
-                        // 8. Margins Submenu Entry Row
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
-                                .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
-                                .clickable { showMarginsSubmenu = true }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                // Scrollable Settings Body
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    when (activeSubmenu) {
+                        ReaderSettingsSubmenu.MARGINS -> {
+                            SettingSectionLabel("Presets")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(
-                                    text = "Page Margins",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.inkPrimary
-                                )
-                                Text(
-                                    text = "Side: ${settings.horizontalMarginDp} dp • Top: ${settings.topMarginDp} dp • Bottom: ${settings.bottomMarginDp} dp",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkMuted
-                                )
-                            }
-                            IndustrialButton(
-                                text = "Margins →",
-                                onClick = { showMarginsSubmenu = true }
-                            )
-                        }
-
-                        // 9. Alignment, Hyphenation & First-Line Indent
-                        SettingSectionLabel("Paragraph Layout")
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ReaderTextAlign.entries.forEach { align ->
                                 OptionChip(
-                                    label = align.label,
-                                    selected = settings.textAlign == align,
-                                    onClick = { onSelectTextAlign(align) },
+                                    label = "Compact",
+                                    selected = settings.horizontalMarginDp == 12 && settings.topMarginDp == 4 && settings.bottomMarginDp == 4,
+                                    onClick = { onApplyMarginPreset(12, 4, 4) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OptionChip(
+                                    label = "Default",
+                                    selected = settings.horizontalMarginDp == 20 && settings.topMarginDp == 12 && settings.bottomMarginDp == 12,
+                                    onClick = { onApplyMarginPreset(20, 12, 12) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OptionChip(
+                                    label = "Spacious",
+                                    selected = settings.horizontalMarginDp == 32 && settings.topMarginDp == 24 && settings.bottomMarginDp == 24,
+                                    onClick = { onApplyMarginPreset(32, 24, 24) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            OptionChip(
-                                label = if (settings.hyphenation) "Hyphens: On" else "Hyphens: Off",
-                                selected = settings.hyphenation,
-                                onClick = { onToggleHyphenation(!settings.hyphenation) },
-                                modifier = Modifier.weight(1f)
+
+                            SettingSliderRow(
+                                label = "Side Margins",
+                                valueText = "${settings.horizontalMarginDp} dp",
+                                value = settings.horizontalMarginDp.toFloat(),
+                                valueRange = 8f..48f,
+                                onValueChange = { onChangeMargins(it.roundToInt()) },
+                                onDecrement = { onChangeMargins(settings.horizontalMarginDp - 4) },
+                                onIncrement = { onChangeMargins(settings.horizontalMarginDp + 4) }
+                            )
+
+                            SettingSliderRow(
+                                label = "Top Margin",
+                                valueText = "${settings.topMarginDp} dp",
+                                value = settings.topMarginDp.toFloat(),
+                                valueRange = 0f..64f,
+                                onValueChange = { onChangeTopMargin(it.roundToInt()) },
+                                onDecrement = { onChangeTopMargin(settings.topMarginDp - 4) },
+                                onIncrement = { onChangeTopMargin(settings.topMarginDp + 4) }
+                            )
+
+                            SettingSliderRow(
+                                label = "Bottom Margin",
+                                valueText = "${settings.bottomMarginDp} dp",
+                                value = settings.bottomMarginDp.toFloat(),
+                                valueRange = 0f..64f,
+                                onValueChange = { onChangeBottomMargin(it.roundToInt()) },
+                                onDecrement = { onChangeBottomMargin(settings.bottomMarginDp - 4) },
+                                onIncrement = { onChangeBottomMargin(settings.bottomMarginDp + 4) }
                             )
                         }
 
-                        IndustrialToggleRow(
-                            checked = settings.firstLineIndent,
-                            onCheckedChange = onToggleFirstLineIndent,
-                            title = "Indent first line of paragraphs",
-                            subtitle = "Adds a classic book indentation at the beginning of each paragraph."
-                        )
+                        ReaderSettingsSubmenu.PARAGRAPH -> {
+                            SettingSliderRow(
+                                label = "Paragraph Spacing",
+                                valueText = "${settings.paragraphSpacingDp} dp",
+                                value = settings.paragraphSpacingDp.toFloat(),
+                                valueRange = 0f..24f,
+                                onValueChange = { onChangeParagraphSpacing(it.roundToInt()) },
+                                onDecrement = { onChangeParagraphSpacing(settings.paragraphSpacingDp - 2) },
+                                onIncrement = { onChangeParagraphSpacing(settings.paragraphSpacingDp + 2) }
+                            )
 
-                        IndustrialToggleRow(
-                            checked = settings.immersiveFullscreen,
-                            onCheckedChange = onToggleImmersiveFullscreen,
-                            title = "Hide status and navigation bars",
-                            subtitle = "Fullscreen reading mode (swipe from screen edge to peek system bars)."
-                        )
+                            SettingSectionLabel("Paragraph Layout")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ReaderTextAlign.entries.forEach { align ->
+                                    OptionChip(
+                                        label = align.label,
+                                        selected = settings.textAlign == align,
+                                        onClick = { onSelectTextAlign(align) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                OptionChip(
+                                    label = if (settings.hyphenation) "Hyphens: On" else "Hyphens: Off",
+                                    selected = settings.hyphenation,
+                                    onClick = { onToggleHyphenation(!settings.hyphenation) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            IndustrialToggleRow(
+                                checked = settings.firstLineIndent,
+                                onCheckedChange = onToggleFirstLineIndent,
+                                title = "Indent first line of paragraphs",
+                                subtitle = "Adds a classic book indentation at the beginning of each paragraph."
+                            )
+
+                            IndustrialToggleRow(
+                                checked = settings.breakParagraphsAcrossPages,
+                                onCheckedChange = onToggleBreakParagraphs,
+                                title = "Break paragraphs across pages",
+                                subtitle = "Splits paragraphs across page boundaries so every page fills to the exact same height."
+                            )
+                        }
+
+                        ReaderSettingsSubmenu.NONE -> {
+                            // 1. Reader Theme
+                            SettingSectionLabel("Theme")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ReaderThemeMode.entries.forEach { mode ->
+                                    OptionChip(
+                                        label = mode.label,
+                                        selected = settings.themeMode == mode,
+                                        onClick = { onSelectTheme(mode) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            // 2. Scroll Style (Paged vs Infinite Scroll)
+                            SettingSectionLabel("Scroll Style")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ReaderScrollMode.entries.forEach { mode ->
+                                    OptionChip(
+                                        label = mode.label,
+                                        selected = settings.scrollMode == mode,
+                                        onClick = { onSelectScrollMode(mode) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            if (isPdf) {
+                                IndustrialToggleRow(
+                                    checked = settings.pdfInvertInDarkMode,
+                                    onCheckedChange = onTogglePdfInvert,
+                                    title = "Invert PDF colors in dark mode",
+                                    subtitle = "Renders white PDF pages as dark pages."
+                                )
+                                IndustrialToggleRow(
+                                    checked = settings.immersiveFullscreen,
+                                    onCheckedChange = onToggleImmersiveFullscreen,
+                                    title = "Hide status and navigation bars",
+                                    subtitle = "Fullscreen reading mode (swipe from screen edge to peek system bars)."
+                                )
+                            } else {
+                                // 3. Text Color & Softness
+                                SettingSectionLabel("Text Color")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ReaderTextColorPreset.entries.forEach { preset ->
+                                        OptionChip(
+                                            label = preset.label,
+                                            selected = settings.textColorPreset == preset,
+                                            onClick = { onSelectTextColorPreset(preset) }
+                                        )
+                                    }
+                                }
+
+                                SettingSliderRow(
+                                    label = "Text Brightness / Softness",
+                                    valueText = "${settings.textBrightnessPercent}%",
+                                    value = settings.textBrightnessPercent.toFloat(),
+                                    valueRange = 45f..100f,
+                                    onValueChange = { onChangeTextBrightness(it.roundToInt()) },
+                                    onDecrement = { onChangeTextBrightness(settings.textBrightnessPercent - 5) },
+                                    onIncrement = { onChangeTextBrightness(settings.textBrightnessPercent + 5) }
+                                )
+
+                                // 4. Font Family
+                                SettingSectionLabel("Font")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ReaderFontFamily.entries.forEach { fam ->
+                                        OptionChip(
+                                            label = fam.label,
+                                            selected = settings.fontFamily == fam,
+                                            onClick = { onSelectFontFamily(fam) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+
+                                // 5. Font Style / Weight
+                                SettingSectionLabel("Font Weight")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ReaderFontWeight.entries.forEach { weight ->
+                                        OptionChip(
+                                            label = weight.label,
+                                            selected = settings.fontWeight == weight,
+                                            onClick = { onSelectFontWeight(weight) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+
+                                // 6. Text Size
+                                SettingSliderRow(
+                                    label = "Text Size",
+                                    valueText = "${settings.fontSizeSp.roundToInt()} sp",
+                                    value = settings.fontSizeSp,
+                                    valueRange = 12f..32f,
+                                    onValueChange = onChangeFontSize,
+                                    onDecrement = { onChangeFontSize(settings.fontSizeSp - 1f) },
+                                    onIncrement = { onChangeFontSize(settings.fontSizeSp + 1f) }
+                                )
+
+                                // 7. Line Spacing
+                                SettingSliderRow(
+                                    label = "Line Spacing",
+                                    valueText = "%.2fx".format(settings.lineHeightMultiplier),
+                                    value = settings.lineHeightMultiplier,
+                                    valueRange = 1.1f..2.2f,
+                                    onValueChange = onChangeLineHeight,
+                                    onDecrement = { onChangeLineHeight(settings.lineHeightMultiplier - 0.1f) },
+                                    onIncrement = { onChangeLineHeight(settings.lineHeightMultiplier + 0.1f) }
+                                )
+
+                                // 8. Paragraph Submenu Entry Row
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                                        .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                                        .clickable { activeSubmenu = ReaderSettingsSubmenu.PARAGRAPH }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Paragraph Settings",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.inkPrimary
+                                        )
+                                        Text(
+                                            text = "Spacing: ${settings.paragraphSpacingDp} dp • ${settings.textAlign.label} • Indent: ${if (settings.firstLineIndent) "On" else "Off"} • Split: ${if (settings.breakParagraphsAcrossPages) "On" else "Off"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted
+                                        )
+                                    }
+                                    IndustrialButton(
+                                        text = "Paragraph →",
+                                        onClick = { activeSubmenu = ReaderSettingsSubmenu.PARAGRAPH }
+                                    )
+                                }
+
+                                // 9. Margins Submenu Entry Row
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                                        .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                                        .clickable { activeSubmenu = ReaderSettingsSubmenu.MARGINS }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Page Margins",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.inkPrimary
+                                        )
+                                        Text(
+                                            text = "Side: ${settings.horizontalMarginDp} dp • Top: ${settings.topMarginDp} dp • Bottom: ${settings.bottomMarginDp} dp",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted
+                                        )
+                                    }
+                                    IndustrialButton(
+                                        text = "Margins →",
+                                        onClick = { activeSubmenu = ReaderSettingsSubmenu.MARGINS }
+                                    )
+                                }
+
+                                IndustrialToggleRow(
+                                    checked = settings.immersiveFullscreen,
+                                    onCheckedChange = onToggleImmersiveFullscreen,
+                                    title = "Hide status and navigation bars",
+                                    subtitle = "Fullscreen reading mode (swipe from screen edge to peek system bars)."
+                                )
+                            }
+                        }
                     }
                 }
             }

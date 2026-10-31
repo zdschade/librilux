@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -57,7 +59,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -86,6 +92,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.librilux.app.data.local.entity.HighlightEntity
@@ -102,6 +109,7 @@ import com.librilux.app.domain.model.ReaderFontWeight
 import com.librilux.app.domain.model.ReaderScrollMode
 import com.librilux.app.domain.model.ReaderSettings
 import com.librilux.app.domain.model.ReaderTextAlign
+import com.librilux.app.domain.model.ReaderTextColorPreset
 import com.librilux.app.domain.model.ReaderThemeMode
 import com.librilux.app.domain.model.RichTextStyles
 import com.librilux.app.ui.theme.IndustrialButton
@@ -124,13 +132,13 @@ private data class ReaderSurfacePalette(
 )
 
 @Composable
-private fun rememberReaderPalette(themeMode: ReaderThemeMode): ReaderSurfacePalette {
+private fun rememberReaderPalette(settings: ReaderSettings): ReaderSurfacePalette {
     val accent = Color(0xFFFF4F00)
-    return remember(themeMode) {
-        when (themeMode) {
+    return remember(settings.themeMode, settings.textColorPreset, settings.textBrightnessPercent) {
+        val basePalette = when (settings.themeMode) {
             ReaderThemeMode.DARK -> ReaderSurfacePalette(
                 background = Color(0xFF0A0A0A),
-                ink = Color(0xFFF4F2EE),
+                ink = Color(0xFFE6E4E0),
                 mutedInk = Color(0xFF8E8E93),
                 chromeBg = Color(0xFF141414),
                 chromeBorder = Color(0xFF28282B),
@@ -138,7 +146,7 @@ private fun rememberReaderPalette(themeMode: ReaderThemeMode): ReaderSurfacePale
             )
             ReaderThemeMode.OLED -> ReaderSurfacePalette(
                 background = Color(0xFF000000),
-                ink = Color(0xFFE5E3DF),
+                ink = Color(0xFFDDDDD8),
                 mutedInk = Color(0xFF78787D),
                 chromeBg = Color(0xFF0D0D0D),
                 chromeBorder = Color(0xFF222225),
@@ -161,6 +169,19 @@ private fun rememberReaderPalette(themeMode: ReaderThemeMode): ReaderSurfacePale
                 accent = accent
             )
         }
+
+        val presetInk = settings.textColorPreset.hexColor?.let { hex ->
+            runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull()
+        } ?: basePalette.ink
+
+        val brightnessFraction = (settings.textBrightnessPercent.coerceIn(45, 100) / 100f)
+        val adjustedInk = if (brightnessFraction < 0.999f) {
+            lerp(basePalette.background, presetInk, brightnessFraction)
+        } else {
+            presetInk
+        }
+
+        basePalette.copy(ink = adjustedInk)
     }
 }
 
@@ -179,7 +200,7 @@ fun ReaderScreen(
 
     val book = uiState.book
     val settings = uiState.settings
-    val palette = rememberReaderPalette(settings.themeMode)
+    val palette = rememberReaderPalette(settings)
 
     var showHud by remember { mutableStateOf(false) }
     var showSettingsModal by remember { mutableStateOf(false) }
@@ -256,15 +277,26 @@ fun ReaderScreen(
                 6.dp.roundToPx()
             }
 
+            // Grid-snap the effective line height so usableHeightPx is an exact integer multiple of line height
+            val exactLineHeightSp = remember(usableHeightPx, settings.fontSizeSp, settings.lineHeightMultiplier, densityObj) {
+                with(densityObj) {
+                    val nominalPx = (settings.fontSizeSp * settings.lineHeightMultiplier).sp.toPx().coerceAtLeast(16f)
+                    val targetLines = (usableHeightPx.toFloat() / nominalPx).roundToInt().coerceAtLeast(6)
+                    (usableHeightPx.toFloat() / targetLines.toFloat()).toSp()
+                }
+            }
+
             val bodyFirstLineStyle = rememberReaderBodyTextStyle(
                 settings = settings,
                 inkColor = palette.ink,
-                indentFirstLine = settings.firstLineIndent
+                indentFirstLine = settings.firstLineIndent,
+                exactLineHeightSp = exactLineHeightSp
             )
             val bodyContinuationStyle = rememberReaderBodyTextStyle(
                 settings = settings,
                 inkColor = palette.ink,
-                indentFirstLine = false
+                indentFirstLine = false,
+                exactLineHeightSp = exactLineHeightSp
             )
             val headingTextStyle = rememberReaderHeadingTextStyle(settings, palette.ink)
             val subheadingTextStyle = rememberReaderSubheadingTextStyle(settings, palette.ink)
@@ -519,6 +551,8 @@ fun ReaderScreen(
                 isPdf = book.format == BookFormat.PDF,
                 onDismiss = { showSettingsModal = false },
                 onSelectTheme = viewModel::setReaderThemeMode,
+                onSelectTextColorPreset = viewModel::setTextColorPreset,
+                onChangeTextBrightness = viewModel::setTextBrightnessPercent,
                 onSelectScrollMode = viewModel::setScrollMode,
                 onSelectFontFamily = viewModel::setFontFamily,
                 onSelectFontWeight = viewModel::setFontWeight,
@@ -532,6 +566,7 @@ fun ReaderScreen(
                 onSelectTextAlign = viewModel::setTextAlign,
                 onToggleHyphenation = viewModel::setHyphenation,
                 onToggleFirstLineIndent = viewModel::setFirstLineIndent,
+                onToggleBreakParagraphs = viewModel::setBreakParagraphsAcrossPages,
                 onToggleImmersiveFullscreen = viewModel::setImmersiveFullscreen,
                 onTogglePdfInvert = viewModel::setPdfInvertInDarkMode
             )
@@ -850,6 +885,10 @@ private fun ReflowablePagedViewport(
             uiState.highlights.filter { it.chapterIndex == page.chapterIndex }
         }
 
+        val useVerticalJustify = page.isFullHeightPage &&
+            uiState.settings.breakParagraphsAcrossPages &&
+            page.paragraphs.size > 1
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -859,7 +898,11 @@ private fun ReflowablePagedViewport(
                     top = topPadDp,
                     bottom = bottomFooterPadDp
                 ),
-            verticalArrangement = Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp)
+            verticalArrangement = if (useVerticalJustify) {
+                Arrangement.SpaceBetween
+            } else {
+                Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp)
+            }
         ) {
             page.paragraphs.forEachIndexed { itemIdx, para ->
                 val nodeKey = "${pageIdx}_${itemIdx}"
@@ -882,18 +925,44 @@ private fun ReflowablePagedViewport(
                     }
 
                     para.isChapterTitle -> {
+                        val headingAlign = when (para.textAlignOverride) {
+                            "LEFT" -> TextAlign.Start
+                            "RIGHT" -> TextAlign.End
+                            else -> TextAlign.Center
+                        }
                         Text(
                             text = para.text,
-                            style = headingTextStyle,
-                            modifier = Modifier.padding(bottom = 6.dp)
+                            style = headingTextStyle.copy(textAlign = headingAlign),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
                         )
                     }
 
                     else -> {
-                        val paraStyle = when {
+                        val baseParaStyle = when {
                             para.isSubheading -> subheadingTextStyle
                             para.isContinuationFromPreviousPage -> bodyContinuationStyle
                             else -> bodyFirstLineStyle
+                        }
+                        val paraStyle = when {
+                            para.isSubheading -> {
+                                val subAlign = when (para.textAlignOverride) {
+                                    "LEFT" -> TextAlign.Start
+                                    "RIGHT" -> TextAlign.End
+                                    else -> TextAlign.Center
+                                }
+                                baseParaStyle.copy(textAlign = subAlign)
+                            }
+                            para.textAlignOverride == "CENTER" -> baseParaStyle.copy(
+                                textAlign = TextAlign.Center,
+                                textIndent = TextIndent.None
+                            )
+                            para.textAlignOverride == "RIGHT" -> baseParaStyle.copy(
+                                textAlign = TextAlign.End,
+                                textIndent = TextIndent.None
+                            )
+                            else -> baseParaStyle
                         }
 
                         // Compute local live selection range within this PageParagraph
@@ -1130,10 +1199,20 @@ private fun ReflowableInfiniteScrollViewport(
                 }
 
                 para.isChapterTitle -> {
-                    Column(modifier = Modifier.padding(top = 16.dp, bottom = 6.dp)) {
+                    val headingAlign = when (para.textAlignOverride) {
+                        "LEFT" -> TextAlign.Start
+                        "RIGHT" -> TextAlign.End
+                        else -> TextAlign.Center
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp, bottom = 6.dp)
+                    ) {
                         Text(
                             text = para.text,
-                            style = headingTextStyle
+                            style = headingTextStyle.copy(textAlign = headingAlign),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -1142,10 +1221,30 @@ private fun ReflowableInfiniteScrollViewport(
                     val chapterHighlights = remember(uiState.highlights, para.chapterIndex) {
                         uiState.highlights.filter { it.chapterIndex == para.chapterIndex }
                     }
+                    val baseStyle = if (para.isSubheading) subheadingTextStyle else bodyFirstLineStyle
+                    val effectiveStyle = when {
+                        para.isSubheading -> {
+                            val subAlign = when (para.textAlignOverride) {
+                                "LEFT" -> TextAlign.Start
+                                "RIGHT" -> TextAlign.End
+                                else -> TextAlign.Center
+                            }
+                            baseStyle.copy(textAlign = subAlign)
+                        }
+                        para.textAlignOverride == "CENTER" -> baseStyle.copy(
+                            textAlign = TextAlign.Center,
+                            textIndent = TextIndent.None
+                        )
+                        para.textAlignOverride == "RIGHT" -> baseStyle.copy(
+                            textAlign = TextAlign.End,
+                            textIndent = TextIndent.None
+                        )
+                        else -> baseStyle
+                    }
                     InfiniteScrollInteractiveParagraph(
                         para = para,
                         chapters = uiState.chapters,
-                        textStyle = if (para.isSubheading) subheadingTextStyle else bodyFirstLineStyle,
+                        textStyle = effectiveStyle,
                         chapterHighlights = chapterHighlights,
                         activeSearchQuery = uiState.activeHighlightQuery,
                         accentColor = palette.accent,
@@ -1387,11 +1486,10 @@ private fun ReaderTopHudBar(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                     )
                 }
-                IndustrialButton(
-                    text = if (isBookmarked) "★" else "☆",
-                    onClick = onToggleBookmark,
-                    isPrimary = isBookmarked,
-                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
+                ReaderBookmarkButton(
+                    isBookmarked = isBookmarked,
+                    palette = palette,
+                    onClick = onToggleBookmark
                 )
                 IndustrialButton(
                     text = "TOC",
@@ -1400,6 +1498,7 @@ private fun ReaderTopHudBar(
                 )
                 IndustrialButton(
                     text = "Aa",
+                    preserveCase = true,
                     onClick = onOpenSettings,
                     isPrimary = true,
                     contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
@@ -1412,6 +1511,44 @@ private fun ReaderTopHudBar(
                 .height(1.dp)
                 .background(palette.chromeBorder)
         )
+    }
+}
+
+@Composable
+private fun ReaderBookmarkButton(
+    isBookmarked: Boolean,
+    palette: ReaderSurfacePalette,
+    onClick: () -> Unit
+) {
+    val bgColor = if (isBookmarked) palette.accent else palette.chromeBg
+    val borderColor = if (isBookmarked) palette.accent else palette.chromeBorder
+    val iconColor = if (isBookmarked) Color(0xFF0A0A0A) else palette.ink
+
+    Box(
+        modifier = Modifier
+            .background(bgColor, RoundedCornerShape(2.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(2.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(width = 12.dp, height = 15.dp)) {
+            val w = size.width
+            val h = size.height
+            val path = Path().apply {
+                moveTo(w * 0.12f, h * 0.06f)
+                lineTo(w * 0.88f, h * 0.06f)
+                lineTo(w * 0.88f, h * 0.94f)
+                lineTo(w * 0.50f, h * 0.68f)
+                lineTo(w * 0.12f, h * 0.94f)
+                close()
+            }
+            if (isBookmarked) {
+                drawPath(path = path, color = iconColor, style = Fill)
+            } else {
+                drawPath(path = path, color = iconColor, style = Stroke(width = 1.6.dp.toPx()))
+            }
+        }
     }
 }
 
@@ -1507,9 +1644,10 @@ private fun ReaderBottomHudBar(
 private fun rememberReaderBodyTextStyle(
     settings: ReaderSettings,
     inkColor: Color,
-    indentFirstLine: Boolean
+    indentFirstLine: Boolean,
+    exactLineHeightSp: TextUnit
 ): TextStyle {
-    return remember(settings, inkColor, indentFirstLine) {
+    return remember(settings, inkColor, indentFirstLine, exactLineHeightSp) {
         val fontFamily = when (settings.fontFamily) {
             ReaderFontFamily.SERIF -> FontFamily.Serif
             ReaderFontFamily.SANS_SERIF -> FontFamily.SansSerif
@@ -1533,12 +1671,12 @@ private fun rememberReaderBodyTextStyle(
             fontFamily = fontFamily,
             fontWeight = fontWeight,
             fontSize = settings.fontSizeSp.sp,
-            lineHeight = (settings.fontSizeSp * settings.lineHeightMultiplier).sp,
+            lineHeight = exactLineHeightSp,
             color = inkColor,
             textAlign = textAlign,
             textIndent = textIndent,
             hyphens = if (settings.hyphenation) Hyphens.Auto else Hyphens.None,
-            lineBreak = LineBreak.Paragraph,
+            lineBreak = LineBreak.Simple,
             platformStyle = PlatformTextStyle(includeFontPadding = false)
         )
     }
@@ -1561,6 +1699,7 @@ private fun rememberReaderHeadingTextStyle(
             fontSize = (settings.fontSizeSp * 1.25f).sp,
             lineHeight = (settings.fontSizeSp * 1.45f).sp,
             color = inkColor,
+            textAlign = TextAlign.Center,
             platformStyle = PlatformTextStyle(includeFontPadding = false)
         )
     }
@@ -1583,6 +1722,7 @@ private fun rememberReaderSubheadingTextStyle(
             fontSize = (settings.fontSizeSp * 1.12f).sp,
             lineHeight = (settings.fontSizeSp * 1.4f).sp,
             color = inkColor,
+            textAlign = TextAlign.Center,
             platformStyle = PlatformTextStyle(includeFontPadding = false)
         )
     }

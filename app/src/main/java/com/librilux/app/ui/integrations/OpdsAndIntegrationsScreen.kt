@@ -249,7 +249,12 @@ fun OpdsAndIntegrationsScreen(
                 ShelfMarkTabContent(
                     uiState = uiState,
                     viewModel = viewModel,
-                    onOpenServerConfig = { showShelfMarkConfigModal = true }
+                    onOpenServerConfig = { showShelfMarkConfigModal = true },
+                    onOpenExternalUrl = { url ->
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    }
                 )
             }
             IntegrationsTab.TRACKERS -> {
@@ -979,7 +984,8 @@ private fun OpdsQuickSetupCard(
 private fun ShelfMarkTabContent(
     uiState: IntegrationsUiState,
     viewModel: IntegrationsViewModel,
-    onOpenServerConfig: () -> Unit
+    onOpenServerConfig: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit
 ) {
     val colors = LibriluxTheme.colors
     val formats = listOf("EPUB", "AZW3", "MOBI", "PDF")
@@ -1138,13 +1144,31 @@ private fun ShelfMarkTabContent(
                     placeholder = "Edition preference, series info, etc."
                 )
 
-                IndustrialButton(
-                    text = if (uiState.isSubmittingRequest) "Submitting Request..." else "Submit Book Request",
-                    isPrimary = true,
-                    enabled = !uiState.isSubmittingRequest && uiState.requestDraftTitle.isNotBlank(),
-                    onClick = { viewModel.submitShelfMarkRequest() },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IndustrialButton(
+                        text = if (uiState.isSubmittingRequest) "Submitting..." else "Submit Book Request",
+                        isPrimary = true,
+                        enabled = !uiState.isSubmittingRequest && uiState.requestDraftTitle.isNotBlank(),
+                        onClick = { viewModel.submitShelfMarkRequest() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (uiState.shelfMarkUrl.isNotBlank()) {
+                        IndustrialButton(
+                            text = "Open Web UI ↗",
+                            onClick = {
+                                val q = "${uiState.requestDraftTitle} ${uiState.requestDraftAuthor}".trim()
+                                val webUrl = ShelfMarkAndTrackersManager.buildShelfMarkWebUrl(
+                                    uiState.shelfMarkUrl,
+                                    q
+                                )
+                                if (webUrl.isNotBlank()) onOpenExternalUrl(webUrl)
+                            }
+                        )
+                    }
+                }
             }
         }
 

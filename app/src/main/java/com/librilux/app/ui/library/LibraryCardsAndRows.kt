@@ -1,5 +1,6 @@
 package com.librilux.app.ui.library
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +23,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -186,7 +192,7 @@ fun IndustrialSeriesGridCard(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.surface, RoundedCornerShape(2.dp))
-            .border(1.dp, colors.accentOrange.copy(alpha = 0.7f), RoundedCornerShape(2.dp))
+            .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
             .combinedClickable(onClick = onClick)
     ) {
         Box(
@@ -219,7 +225,7 @@ fun IndustrialSeriesGridCard(
                     .padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                TechnicalBadge(text = "${series.books.size} Books", accent = true)
+                TechnicalBadge(text = "${series.books.size} Books")
             }
 
             Box(
@@ -227,39 +233,52 @@ fun IndustrialSeriesGridCard(
                     .align(Alignment.BottomEnd)
                     .padding(8.dp)
                     .background(colors.background.copy(alpha = 0.9f), RoundedCornerShape(2.dp))
-                    .border(1.dp, colors.accentOrange, RoundedCornerShape(2.dp))
+                    .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
                     text = "${series.completedCount}/${series.books.size}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.accentOrange
+                    color = if (series.completedCount > 0) colors.accentOrange else colors.inkMuted
                 )
             }
         }
 
         IndustrialProgressBar(progressPercent = series.averageProgressPercent)
 
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(8.dp)
         ) {
-            Text(
-                text = series.seriesName,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = colors.inkPrimary,
-                maxLines = 2,
-                minLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = series.primaryAuthor,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = series.seriesName,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = colors.inkPrimary,
+                    maxLines = 2,
+                    minLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = series.primaryAuthor,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            SeriesStackIcon(
+                tint = colors.inkMuted,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(14.dp)
             )
         }
     }
@@ -407,7 +426,7 @@ fun TechnicalSeriesTableRow(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.surface)
-            .border(1.dp, colors.accentOrange.copy(alpha = 0.65f))
+            .border(1.dp, colors.gridLine)
             .combinedClickable(onClick = onClick)
     ) {
         Row(
@@ -436,7 +455,7 @@ fun TechnicalSeriesTableRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TechnicalBadge(text = "${series.books.size} Books", accent = true)
+                    TechnicalBadge(text = "${series.books.size} Books")
                     if (!series.earliestReleaseDate.isNullOrBlank()) {
                         Text(
                             text = series.earliestReleaseDate.take(4),
@@ -465,21 +484,70 @@ fun TechnicalSeriesTableRow(
 
             Column(
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = "${series.completedCount}/${series.books.size}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = colors.accentOrange
+                    color = if (series.completedCount > 0) colors.accentOrange else colors.inkMuted
                 )
-                Text(
-                    text = "Open →",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkPrimary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    SeriesStackIcon(
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Open →",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkPrimary
+                    )
+                }
             }
         }
 
         IndustrialProgressBar(progressPercent = series.averageProgressPercent, height = 3.dp)
+    }
+}
+
+/**
+ * Small stacked-volumes icon drawn in the bottom-right of series cards.
+ */
+@Composable
+fun SeriesStackIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val strokePx = 1.25.dp.toPx()
+        val w = size.width
+        val h = size.height
+        val offset = 3.dp.toPx()
+        val rectW = (w - offset).coerceAtLeast(2f)
+        val rectH = (h - offset).coerceAtLeast(2f)
+
+        // Back layer (top-right offset)
+        drawLine(
+            color = tint.copy(alpha = 0.7f),
+            start = Offset(offset, 0f),
+            end = Offset(w, 0f),
+            strokeWidth = strokePx
+        )
+        drawLine(
+            color = tint.copy(alpha = 0.7f),
+            start = Offset(w, 0f),
+            end = Offset(w, rectH),
+            strokeWidth = strokePx
+        )
+
+        // Front card (bottom-left)
+        drawRect(
+            color = tint,
+            topLeft = Offset(0f, offset),
+            size = Size(rectW, rectH),
+            style = Stroke(width = strokePx)
+        )
     }
 }

@@ -36,6 +36,16 @@ enum class ReaderThemeMode(val label: String) {
     SEPIA("Sepia")
 }
 
+@Serializable
+enum class ReaderTextColorPreset(val label: String, val hexColor: String?) {
+    DEFAULT("Default", null),
+    SOFT_GRAY("Soft Gray", "#C2C2C6"),
+    DIM_GRAY("Dim Gray", "#8E8E93"),
+    WARM_CREAM("Warm Gray", "#D6CEC2"),
+    AMBER("Amber", "#D49B54"),
+    PURE_WHITE("Pure White", "#FFFFFF")
+}
+
 /**
  * User-configurable typography and layout settings for the Reader.
  */
@@ -54,6 +64,9 @@ data class ReaderSettings(
     val textAlign: ReaderTextAlign = ReaderTextAlign.JUSTIFY,
     val hyphenation: Boolean = true,
     val firstLineIndent: Boolean = false,
+    val breakParagraphsAcrossPages: Boolean = true,
+    val textColorPreset: ReaderTextColorPreset = ReaderTextColorPreset.DEFAULT,
+    val textBrightnessPercent: Int = 100, // 45..100
     val immersiveFullscreen: Boolean = true, // Hide status & nav bars by default
     val pdfInvertInDarkMode: Boolean = false
 )
@@ -69,6 +82,9 @@ object RichTextStyles {
     const val MONOSPACE = 16
     const val SUPERSCRIPT = 32
     const val SUBSCRIPT = 64
+    const val ALIGN_LEFT = 128
+    const val ALIGN_CENTER = 256
+    const val ALIGN_RIGHT = 512
 }
 
 /**
@@ -91,7 +107,8 @@ data class ChapterBlock(
     val spans: List<InlineStyleSpan> = emptyList(),
     val imageEntryPath: String? = null,
     val imageAspectRatio: Float = 0.75f,
-    val isSubheading: Boolean = false
+    val isSubheading: Boolean = false,
+    val textAlignOverride: String? = null
 ) {
     val isImage: Boolean get() = !imageEntryPath.isNullOrBlank()
 }
@@ -104,7 +121,8 @@ data class BookChapter(
     val index: Int,
     val title: String,
     val paragraphs: List<String>,
-    val blocks: List<ChapterBlock> = paragraphs.map { ChapterBlock(text = it) }
+    val blocks: List<ChapterBlock> = paragraphs.map { ChapterBlock(text = it) },
+    val headingAlignOverride: String? = null
 ) {
     val totalChars: Int = blocks.sumOf { it.text.length }
 }

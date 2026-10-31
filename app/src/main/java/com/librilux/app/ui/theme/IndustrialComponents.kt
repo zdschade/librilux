@@ -150,6 +150,7 @@ fun IndustrialButton(
     isPrimary: Boolean = false,
     isDestructive: Boolean = false,
     enabled: Boolean = true,
+    preserveCase: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 ) {
     val colors = LibriluxTheme.colors
@@ -185,7 +186,7 @@ fun IndustrialButton(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = text.uppercase(),
+                text = if (preserveCase) text else text.uppercase(),
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = if (isPrimary || isDestructive) FontWeight.Bold else FontWeight.Medium
                 ),

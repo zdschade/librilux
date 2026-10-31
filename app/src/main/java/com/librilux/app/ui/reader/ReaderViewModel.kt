@@ -24,6 +24,7 @@ import com.librilux.app.domain.model.ReaderFontWeight
 import com.librilux.app.domain.model.ReaderScrollMode
 import com.librilux.app.domain.model.ReaderSettings
 import com.librilux.app.domain.model.ReaderTextAlign
+import com.librilux.app.domain.model.ReaderTextColorPreset
 import com.librilux.app.domain.model.ReaderThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -379,6 +380,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         usableHeightPx = usableHeightPx,
                         paraGapPx = paraGapPx,
                         headingBottomPadPx = headingBottomPadPx,
+                        breakParagraphsAcrossPages = state.settings.breakParagraphsAcrossPages,
                         exactChapterIndices = activeWindow
                     )
                 }
@@ -410,6 +412,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     usableHeightPx = usableHeightPx,
                     paraGapPx = paraGapPx,
                     headingBottomPadPx = headingBottomPadPx,
+                    breakParagraphsAcrossPages = state.settings.breakParagraphsAcrossPages,
                     exactChapterIndices = null
                 )
             }
@@ -766,6 +769,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setFirstLineIndent(enabled: Boolean) {
         preferences.updateReaderSettings { it.copy(firstLineIndent = enabled) }
+    }
+
+    fun setBreakParagraphsAcrossPages(enabled: Boolean) {
+        preferences.updateReaderSettings { it.copy(breakParagraphsAcrossPages = enabled) }
+    }
+
+    fun setTextColorPreset(preset: ReaderTextColorPreset) {
+        preferences.updateReaderSettings { it.copy(textColorPreset = preset) }
+    }
+
+    fun setTextBrightnessPercent(percent: Int) {
+        preferences.updateReaderSettings { it.copy(textBrightnessPercent = percent.coerceIn(45, 100)) }
     }
 
     fun setImmersiveFullscreen(enabled: Boolean) {

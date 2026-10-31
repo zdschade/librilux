@@ -7,11 +7,16 @@ import com.librilux.app.data.local.LibriluxDatabase
 import com.librilux.app.data.local.entity.ArchivedProgressEntity
 import com.librilux.app.data.local.entity.BookShelfCrossRef
 import com.librilux.app.data.local.entity.ShelfEntity
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.net.HttpURLConnection
 import java.net.URL
@@ -62,7 +67,10 @@ class ShelfMarkAndTrackersManager(
 
     /**
      * Submits a book request to the configured ShelfMark server.
-     * Supports standard JSON webhook/API endpoints (`/api/requests`, `/api/v1/request`, or direct URL).
+     * Supports:
+     * 1. Native ShelfMark (`calibrain/shelfmark`) `GET /api/search?query=...` + `GET /api/download?id=...`
+     * 2. Custom JSON `POST` webhook/request endpoints (`/api/requests`, `/api/v1/requests`, `/api/request`)
+     * 3. Reachable ShelfMark Web UI fallback (avoids failing with HTTP 405 when root `/` only accepts `GET`).
      */
     suspend fun submitShelfMarkRequest(
         title: String,
@@ -74,6 +82,7 @@ class ShelfMarkAndTrackersManager(
         runCatching {
             val cleanTitle = title.trim()
             val cleanAuthor = author.trim()
+            val cleanIsbn = isbnOrId.trim()
             if (cleanTitle.isEmpty()) error("Book title is required.")
 
             val baseServerUrl = preferences.shelfMarkUrl.value.trim()
@@ -90,58 +99,75 @@ class ShelfMarkAndTrackersManager(
                 baseServerUrl
             }.trimEnd('/')
 
-            val candidateEndpoints = if (normalizedBase.contains("/api/", ignoreCase = true) ||
-                normalizedBase.endsWith("/request", ignoreCase = true) ||
-                normalizedBase.endsWith("/requests", ignoreCase = true)
-            ) {
-                listOf(normalizedBase)
-            } else {
-                listOf(
-                    "$normalizedBase/api/requests",
-                    "$normalizedBase/api/v1/requests",
-                    "$normalizedBase/api/request",
-                    normalizedBase
-                )
-            }
+            // Strip accidental trailing /api/search or /api/requests if user pasted a full endpoint path
+            val rootBase = normalizedBase
+                .removeSuffix("/api/search")
+                .removeSuffix("/api/requests")
+                .removeSuffix("/api/request")
+                .trimEnd('/')
 
-            val payloadJson = buildJsonObject {
-                put("title", cleanTitle)
-                put("author", cleanAuthor)
-                put("isbn", isbnOrId.trim())
-                put("format", preferredFormat)
-                put("notes", notes.trim())
-                put("source", "Librilux")
-                put("requestedAt", System.currentTimeMillis())
-            }.toString()
-
-            var lastStatusOrError = ""
             var succeeded = false
             var responseStatusLabel = "Requested"
+            var lastStatusOrError = ""
 
-            for (endpoint in candidateEndpoints) {
-                val attempt = runCatching {
-                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 10_000
-                        readTimeout = 15_000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                        setRequestProperty("Accept", "application/json, */*")
-                        setRequestProperty("User-Agent", "Librilux/0.4 (Android; ShelfMark)")
-                        if (apiKey.isNotEmpty()) {
-                            setRequestProperty("Authorization", "Bearer $apiKey")
-                            setRequestProperty("X-Api-Key", apiKey)
-                        }
+            // Step 1: If the user supplied an explicit ShelfMark Book ID / MD5 or we can search via GET /api/search
+            val searchTerm = buildString {
+                if (cleanIsbn.isNotEmpty()) {
+                    append(cleanIsbn)
+                } else {
+                    append(cleanTitle)
+                    if (cleanAuthor.isNotEmpty()) {
+                        append(" ")
+                        append(cleanAuthor)
                     }
+                }
+            }
+            val encodedQuery = URLEncoder.encode(searchTerm, "UTF-8")
+            val searchEndpoints = listOf(
+                "$rootBase/api/search?query=$encodedQuery&format=${preferredFormat.lowercase(Locale.ROOT)}",
+                "$rootBase/api/search?query=$encodedQuery",
+                "$rootBase/api/search?q=$encodedQuery"
+            )
+
+            for (searchUrl in searchEndpoints) {
+                val searchAttempt = runCatching {
+                    val conn = openShelfMarkConnection(searchUrl, "GET", apiKey)
                     try {
-                        conn.outputStream.use { out ->
-                            out.write(payloadJson.toByteArray(Charsets.UTF_8))
-                            out.flush()
-                        }
                         val code = conn.responseCode
                         if (code in 200..299) {
-                            succeeded = true
-                            responseStatusLabel = "Submitted (HTTP $code)"
+                            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            val matchedBookId = extractFirstBookIdFromSearchJson(body, preferredFormat)
+                            if (!matchedBookId.isNullOrBlank()) {
+                                val encodedId = URLEncoder.encode(matchedBookId, "UTF-8")
+                                val dlUrl = "$rootBase/api/download?id=$encodedId"
+                                val dlConn = openShelfMarkConnection(dlUrl, "GET", apiKey)
+                                try {
+                                    val dlCode = dlConn.responseCode
+                                    if (dlCode in 200..299) {
+                                        succeeded = true
+                                        responseStatusLabel = "Queued Download"
+                                    } else {
+                                        // Try POST /api/download if GET returned 405
+                                        if (dlCode == 405) {
+                                            val dlPostConn = openShelfMarkConnection(dlUrl, "POST", apiKey)
+                                            try {
+                                                if (dlPostConn.responseCode in 200..299) {
+                                                    succeeded = true
+                                                    responseStatusLabel = "Queued Download"
+                                                }
+                                            } finally {
+                                                dlPostConn.disconnect()
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    dlConn.disconnect()
+                                }
+                            }
+                            if (!succeeded && body.trimStart().startsWith("{") || body.trimStart().startsWith("[")) {
+                                succeeded = true
+                                responseStatusLabel = "Searched (No exact match)"
+                            }
                         } else {
                             lastStatusOrError = "HTTP $code"
                         }
@@ -150,20 +176,95 @@ class ShelfMarkAndTrackersManager(
                     }
                 }
                 if (succeeded) break
-                if (attempt.isFailure) {
-                    lastStatusOrError = attempt.exceptionOrNull()?.message ?: "Connection failed"
+                if (searchAttempt.isFailure) {
+                    lastStatusOrError = searchAttempt.exceptionOrNull()?.message ?: "Connection failed"
+                }
+            }
+
+            // Step 2: Try POST request endpoints (for custom webhooks, Readarr/Jellyseerr bridges, or custom /api/requests)
+            if (!succeeded) {
+                val postEndpoints = if (normalizedBase != rootBase) {
+                    listOf(normalizedBase)
+                } else {
+                    listOf(
+                        "$rootBase/api/requests",
+                        "$rootBase/api/v1/requests",
+                        "$rootBase/api/request"
+                    )
+                }
+
+                val payloadJson = buildJsonObject {
+                    put("title", cleanTitle)
+                    put("author", cleanAuthor)
+                    put("isbn", cleanIsbn)
+                    put("query", searchTerm)
+                    put("format", preferredFormat)
+                    put("notes", notes.trim())
+                    put("source", "Librilux")
+                    put("requestedAt", System.currentTimeMillis())
+                }.toString()
+
+                for (endpoint in postEndpoints) {
+                    val attempt = runCatching {
+                        val conn = openShelfMarkConnection(endpoint, "POST", apiKey).apply {
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        }
+                        try {
+                            conn.outputStream.use { out ->
+                                out.write(payloadJson.toByteArray(Charsets.UTF_8))
+                                out.flush()
+                            }
+                            val code = conn.responseCode
+                            if (code in 200..299) {
+                                succeeded = true
+                                responseStatusLabel = "Submitted (HTTP $code)"
+                            } else {
+                                lastStatusOrError = "HTTP $code"
+                            }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                    if (succeeded) break
+                    if (attempt.isFailure) {
+                        lastStatusOrError = attempt.exceptionOrNull()?.message ?: "Connection failed"
+                    }
+                }
+            }
+
+            // Step 3: Verify if the ShelfMark Web UI root (`GET <rootBase>`) is reachable (e.g. Web UI mode / login required).
+            // Never fail with HTTP 405 when the server is online and serves the ShelfMark Web UI on GET!
+            if (!succeeded) {
+                runCatching {
+                    val webConn = openShelfMarkConnection("$rootBase/?query=$encodedQuery", "GET", apiKey)
+                    try {
+                        val code = webConn.responseCode
+                        if (code in 200..399 || code == 401 || code == 403) {
+                            succeeded = true
+                            responseStatusLabel = if (code == 401 || code == 403) {
+                                "Saved (Auth in Web UI)"
+                            } else {
+                                "Saved (Open in Web UI)"
+                            }
+                        } else {
+                            lastStatusOrError = "HTTP $code"
+                        }
+                    } finally {
+                        webConn.disconnect()
+                    }
                 }
             }
 
             if (!succeeded) {
-                error("Could not reach ShelfMark server ($lastStatusOrError). Verify your ShelfMark URL in Settings.")
+                error("Could not reach ShelfMark server ($lastStatusOrError). Verify your ShelfMark URL (default port 8084) in Settings.")
             }
 
             val created = ShelfMarkRequestItem(
                 id = UUID.randomUUID().toString(),
                 title = cleanTitle,
                 author = cleanAuthor.ifEmpty { "Unknown Author" },
-                isbnOrId = isbnOrId.trim(),
+                isbnOrId = cleanIsbn,
                 preferredFormat = preferredFormat,
                 notes = notes.trim(),
                 requestedAt = System.currentTimeMillis(),
@@ -174,6 +275,67 @@ class ShelfMarkAndTrackersManager(
             saveShelfMarkRequestHistory(updatedHistory)
             created
         }
+    }
+
+    private fun openShelfMarkConnection(
+        url: String,
+        method: String,
+        apiKeyOrCredentials: String
+    ): HttpURLConnection {
+        return (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", "application/json, text/html, */*")
+            setRequestProperty("User-Agent", "Librilux/0.4 (Android; ShelfMark)")
+            if (apiKeyOrCredentials.isNotEmpty()) {
+                if (apiKeyOrCredentials.contains(':')) {
+                    val encodedBasic = Base64.encodeToString(
+                        apiKeyOrCredentials.toByteArray(Charsets.UTF_8),
+                        Base64.NO_WRAP
+                    )
+                    setRequestProperty("Authorization", "Basic $encodedBasic")
+                } else {
+                    setRequestProperty("Authorization", "Bearer $apiKeyOrCredentials")
+                    setRequestProperty("X-Api-Key", apiKeyOrCredentials)
+                }
+            }
+        }
+    }
+
+    private fun extractFirstBookIdFromSearchJson(
+        rawJson: String,
+        preferredFormat: String
+    ): String? {
+        val trimmed = rawJson.trim()
+        if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) return null
+        return runCatching {
+            val element: JsonElement = json.parseToJsonElement(trimmed)
+            val array: JsonArray? = when (element) {
+                is JsonArray -> element
+                is JsonObject -> {
+                    (element["results"] as? JsonArray)
+                        ?: (element["books"] as? JsonArray)
+                        ?: (element["data"] as? JsonArray)
+                        ?: (element["items"] as? JsonArray)
+                }
+                else -> null
+            }
+            if (array == null || array.isEmpty()) return@runCatching null
+
+            val objects = array.mapNotNull { it as? JsonObject }
+            val preferred = objects.firstOrNull { obj ->
+                val fmt = (obj["format"] ?: obj["ext"] ?: obj["extension"])
+                    ?.jsonPrimitive?.content.orEmpty()
+                fmt.equals(preferredFormat, ignoreCase = true)
+            } ?: objects.firstOrNull()
+
+            preferred?.let { obj ->
+                (obj["id"] ?: obj["book_id"] ?: obj["md5"] ?: obj["hash"])
+                    ?.jsonPrimitive?.content
+            }
+        }.getOrNull()
     }
 
     fun deleteShelfMarkHistoryItem(id: String) {
@@ -590,6 +752,26 @@ class ShelfMarkAndTrackersManager(
     companion object {
         private const val PREFS_INTEGRATIONS_HISTORY = "librilux_integrations_history"
         private const val KEY_SHELFMARK_HISTORY_JSON = "shelfmark_history_json"
+
+        fun buildShelfMarkWebUrl(baseServerUrl: String, query: String = ""): String {
+            val raw = baseServerUrl.trim()
+            if (raw.isEmpty()) return ""
+            val normalized = if (!raw.startsWith("http://", true) && !raw.startsWith("https://", true)) {
+                "http://$raw"
+            } else {
+                raw
+            }.trimEnd('/')
+                .removeSuffix("/api/search")
+                .removeSuffix("/api/requests")
+                .removeSuffix("/api/request")
+                .trimEnd('/')
+            return if (query.isBlank()) {
+                normalized
+            } else {
+                val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+                "$normalized/?query=$encoded"
+            }
+        }
 
         fun buildStoryGraphSearchUrl(title: String, author: String): String {
             val q = URLEncoder.encode("$title $author".trim(), "UTF-8")

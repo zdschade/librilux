@@ -38,6 +38,7 @@ data class PaginationLayoutKey(
     val textAlign: ReaderTextAlign,
     val hyphenation: Boolean,
     val firstLineIndent: Boolean,
+    val breakParagraphsAcrossPages: Boolean,
     val immersiveFullscreen: Boolean,
     val usableWidthPx: Int,
     val usableHeightPx: Int
@@ -61,6 +62,7 @@ data class PaginationLayoutKey(
             textAlign = settings.textAlign,
             hyphenation = settings.hyphenation,
             firstLineIndent = settings.firstLineIndent,
+            breakParagraphsAcrossPages = settings.breakParagraphsAcrossPages,
             immersiveFullscreen = settings.immersiveFullscreen,
             usableWidthPx = usableWidthPx,
             usableHeightPx = usableHeightPx
@@ -171,6 +173,7 @@ object RecentBookCache {
             k.textAlign == currentSettings.textAlign &&
             k.hyphenation == currentSettings.hyphenation &&
             k.firstLineIndent == currentSettings.firstLineIndent &&
+            k.breakParagraphsAcrossPages == currentSettings.breakParagraphsAcrossPages &&
             k.immersiveFullscreen == currentSettings.immersiveFullscreen
         return if (sameTypography && pair.second.isNotEmpty()) pair.second else null
     }

@@ -21,6 +21,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -745,6 +753,16 @@ fun ReaderSearchModal(
     onDismiss: () -> Unit
 ) {
     val colors = LibriluxTheme.colors
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(Unit) {
+        if (query.isBlank()) {
+            delay(120)
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -803,13 +821,21 @@ fun ReaderSearchModal(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.inkPrimary),
                             cursorBrush = SolidColor(colors.accentOrange),
-                            modifier = Modifier.fillMaxWidth()
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
                         )
                     }
                     if (query.isNotEmpty()) {
                         IndustrialButton(
                             text = "Clear",
-                            onClick = { onQueryChange("") }
+                            onClick = {
+                                onQueryChange("")
+                                focusRequester.requestFocus()
+                                keyboardController?.show()
+                            }
                         )
                     }
                 }

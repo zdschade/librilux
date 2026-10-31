@@ -302,7 +302,7 @@ object ReaderPaginator {
                                 break
                             }
                         }
-                        val safeLine = min(pageFitLine, (layout.lineCount - 2).coerceAtLeast(0))
+                        val safeLine = min(pageFitLine, (layout.lineCount - 1).coerceAtLeast(0))
                         val splitCharIdx = layout.getLineEnd(safeLine, visibleEnd = false)
                             .coerceIn(1, remainingText.length)
                         val chunkText = remainingText.substring(0, splitCharIdx).trimEnd()

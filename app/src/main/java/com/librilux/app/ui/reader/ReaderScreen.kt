@@ -286,26 +286,21 @@ fun ReaderScreen(
                 6.dp.roundToPx()
             }
 
-            // Grid-snap the effective line height so usableHeightPx is an exact integer multiple of line height
-            val exactLineHeightSp = remember(usableHeightPx, settings.fontSizeSp, settings.lineHeightMultiplier, densityObj) {
-                with(densityObj) {
-                    val nominalPx = (settings.fontSizeSp * settings.lineHeightMultiplier).sp.toPx().coerceAtLeast(16f)
-                    val targetLines = (usableHeightPx.toFloat() / nominalPx).roundToInt().coerceAtLeast(6)
-                    (usableHeightPx.toFloat() / targetLines.toFloat()).toSp()
-                }
+            val bodyLineHeightSp = remember(settings.fontSizeSp, settings.lineHeightMultiplier) {
+                (settings.fontSizeSp * settings.lineHeightMultiplier).sp
             }
 
             val bodyFirstLineStyle = rememberReaderBodyTextStyle(
                 settings = settings,
                 inkColor = palette.ink,
                 indentFirstLine = settings.firstLineIndent,
-                exactLineHeightSp = exactLineHeightSp
+                bodyLineHeightSp = bodyLineHeightSp
             )
             val bodyContinuationStyle = rememberReaderBodyTextStyle(
                 settings = settings,
                 inkColor = palette.ink,
                 indentFirstLine = false,
-                exactLineHeightSp = exactLineHeightSp
+                bodyLineHeightSp = bodyLineHeightSp
             )
             val headingTextStyle = rememberReaderHeadingTextStyle(settings, palette.ink)
             val subheadingTextStyle = rememberReaderSubheadingTextStyle(settings, palette.ink)
@@ -800,15 +795,16 @@ private fun ReflowablePagedViewport(
                     if (page != null) {
                         val hit = resolveCharRangeAtRootPosition(currentPageIdx, tapPos)
                         if (hit != null) {
-                            val (hitPara, absCharStart, _) = hit
+                            val (hitPara, absCharStart, absCharEnd) = hit
                             val chapterHighlights = uiState.highlights.filter { it.chapterIndex == hitPara.chapterIndex }
                             val tappedHighlight = chapterHighlights.firstOrNull { hl ->
-                                if (hl.endOffset > hl.startOffset && absCharStart in hl.startOffset..hl.endOffset) {
-                                    true
+                                if (hl.endOffset > hl.startOffset) {
+                                    max(hl.startOffset, absCharStart) < min(hl.endOffset, absCharEnd)
                                 } else {
                                     val idx = hitPara.text.indexOf(hl.selectedText, ignoreCase = true)
-                                    val localChar = absCharStart - hitPara.charStartInChapter
-                                    idx >= 0 && localChar in idx..(idx + hl.selectedText.length)
+                                    val localStart = absCharStart - hitPara.charStartInChapter
+                                    val localEnd = absCharEnd - hitPara.charStartInChapter
+                                    idx >= 0 && max(idx, localStart) < min(idx + hl.selectedText.length, localEnd)
                                 }
                             }
                             if (tappedHighlight != null) {
@@ -911,10 +907,6 @@ private fun ReflowablePagedViewport(
             uiState.highlights.filter { it.chapterIndex == page.chapterIndex }
         }
 
-        val useVerticalJustify = page.isFullHeightPage &&
-            uiState.settings.breakParagraphsAcrossPages &&
-            page.paragraphs.size > 1
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -924,11 +916,7 @@ private fun ReflowablePagedViewport(
                     top = topPadDp,
                     bottom = bottomFooterPadDp
                 ),
-            verticalArrangement = if (useVerticalJustify) {
-                Arrangement.SpaceBetween
-            } else {
-                Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp)
-            }
+            verticalArrangement = Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp)
         ) {
             page.paragraphs.forEachIndexed { itemIdx, para ->
                 val nodeKey = "${pageIdx}_${itemIdx}"
@@ -1015,25 +1003,35 @@ private fun ReflowablePagedViewport(
                             accentColor = palette.accent
                         )
 
-                        var currentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                        var textLayoutResult by remember(nodeKey, para) { mutableStateOf<TextLayoutResult?>(null) }
+                        var textCoords by remember(nodeKey) { mutableStateOf<LayoutCoordinates?>(null) }
+
+                        fun registerNode() {
+                            val l = textLayoutResult
+                            val c = textCoords
+                            if (l != null && c != null && c.isAttached) {
+                                pageParagraphNodes[nodeKey] = MeasuredParagraphNode(para, c, l)
+                            }
+                        }
+
+                        DisposableEffect(nodeKey) {
+                            onDispose {
+                                pageParagraphNodes.remove(nodeKey)
+                            }
+                        }
 
                         Text(
                             text = annotated,
                             style = paraStyle,
                             onTextLayout = { layoutResult ->
-                                val c = currentCoords
-                                if (c != null) {
-                                    pageParagraphNodes[nodeKey] = MeasuredParagraphNode(para, c, layoutResult)
-                                }
+                                textLayoutResult = layoutResult
+                                registerNode()
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onGloballyPositioned { coords ->
-                                    currentCoords = coords
-                                    val existing = pageParagraphNodes[nodeKey]
-                                    if (existing != null) {
-                                        pageParagraphNodes[nodeKey] = existing.copy(para = para, coordinates = coords)
-                                    }
+                                    textCoords = coords
+                                    registerNode()
                                 }
                         )
                     }
@@ -1671,9 +1669,9 @@ private fun rememberReaderBodyTextStyle(
     settings: ReaderSettings,
     inkColor: Color,
     indentFirstLine: Boolean,
-    exactLineHeightSp: TextUnit
+    bodyLineHeightSp: TextUnit
 ): TextStyle {
-    return remember(settings, inkColor, indentFirstLine, exactLineHeightSp) {
+    return remember(settings, inkColor, indentFirstLine, bodyLineHeightSp) {
         val fontFamily = when (settings.fontFamily) {
             ReaderFontFamily.SERIF -> FontFamily.Serif
             ReaderFontFamily.SANS_SERIF -> FontFamily.SansSerif
@@ -1697,7 +1695,7 @@ private fun rememberReaderBodyTextStyle(
             fontFamily = fontFamily,
             fontWeight = fontWeight,
             fontSize = settings.fontSizeSp.sp,
-            lineHeight = exactLineHeightSp,
+            lineHeight = bodyLineHeightSp,
             color = inkColor,
             textAlign = textAlign,
             textIndent = textIndent,
@@ -1868,8 +1866,7 @@ private fun rememberFormattedAndHighlightedParagraph(
                         val end = (m + activeSearchQuery.length).coerceAtMost(text.length)
                         addStyle(
                             style = SpanStyle(
-                                background = accentColor.copy(alpha = 0.45f),
-                                fontWeight = FontWeight.Bold
+                                background = accentColor.copy(alpha = 0.45f)
                             ),
                             start = m,
                             end = end
@@ -1885,8 +1882,7 @@ private fun rememberFormattedAndHighlightedParagraph(
                     if (e > s) {
                         addStyle(
                             style = SpanStyle(
-                                background = accentColor.copy(alpha = 0.52f),
-                                fontWeight = FontWeight.Bold
+                                background = accentColor.copy(alpha = 0.52f)
                             ),
                             start = s,
                             end = e

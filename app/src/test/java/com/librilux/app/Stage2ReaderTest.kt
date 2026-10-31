@@ -145,6 +145,21 @@ class Stage2ReaderTest {
     }
 
     @Test
+    fun `BookContentParser handles br line breaks within paragraph without creating extra blocks`() {
+        val html = """
+            <html><body>
+              <h1>Poem Title</h1>
+              <p>First line of poem<br/>Second line of poem<br/><br/>New stanza after double break</p>
+            </body></html>
+        """.trimIndent()
+        val extract = BookContentParser.extractHtmlHeadingAndParagraphs(html)
+        assertEquals("Poem Title", extract.heading)
+        // The poem paragraph should be a single block containing newlines, not split into multiple paragraph blocks
+        val poemBlock = extract.blocks.first { it.text.contains("First line of poem") }
+        assertTrue(poemBlock.text.contains("First line of poem\nSecond line of poem\n\nNew stanza after double break"))
+    }
+
+    @Test
     fun `ReaderPaginator dynamically slices long paragraphs to fill screen height and finds next book in series`() {
         val chapters = listOf(
             BookChapter(

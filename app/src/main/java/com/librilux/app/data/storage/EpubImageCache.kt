@@ -30,7 +30,7 @@ object EpubImageCache {
 
     fun putCompressedImage(entryPath: String, bytes: ByteArray) {
         val norm = normalizeEntryKey(entryPath)
-        compressedBytesCache.put(norm, bytes)
+        runCatching { compressedBytesCache.put(norm, bytes) }
     }
 
     fun getCachedBitmap(entryPath: String): Bitmap? {

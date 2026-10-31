@@ -776,7 +776,13 @@ object BookContentParser {
 
                 // Line break
                 if (localTagName == "br") {
-                    flushCurrentParagraph()
+                    while (currentText.isNotEmpty() && currentText.last() == ' ') {
+                        currentText.deleteCharAt(currentText.length - 1)
+                    }
+                    if (currentText.isNotEmpty() && !currentText.endsWith("\n\n")) {
+                        currentText.append('\n')
+                        lastWasSpace = true
+                    }
                     continue
                 }
 

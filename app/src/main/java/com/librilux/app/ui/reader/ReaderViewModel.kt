@@ -55,6 +55,7 @@ data class ReaderUiState(
     val currentPageIndex: Int = 0,
     val currentChapterIndex: Int = 0,
     val currentParagraphIndex: Int = 0,
+    val currentCharOffset: Int = 0,
     val pdfPageCount: Int = 1,
     val progressPercent: Float = 0f,
     val bookmarks: List<BookmarkEntity> = emptyList(),
@@ -182,10 +183,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
         if (inMemoryParsed != null && inMemoryParsed.chapters.isNotEmpty() && book.format != BookFormat.PDF) {
             val validChapter = book.currentChapter.coerceIn(0, (inMemoryParsed.chapters.size - 1).coerceAtLeast(0))
-            val validPara = book.currentOffset.coerceAtLeast(0)
+            val validOffset = book.currentOffset.coerceAtLeast(0)
             val initialPages = cachedPages ?: emptyList()
             val targetPage = if (initialPages.isNotEmpty()) {
-                ReaderPaginator.findPageIndexForPosition(initialPages, validChapter, validPara)
+                ReaderPaginator.findPageIndexForPosition(
+                    pages = initialPages,
+                    chapterIndex = validChapter,
+                    paragraphIndex = validOffset
+                )
             } else {
                 0
             }
@@ -194,6 +199,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 book.progressPercent
             }
+            val initialP = initialPages.getOrNull(targetPage)
 
             _uiState.update {
                 ReaderUiState(
@@ -204,7 +210,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     pages = initialPages,
                     currentPageIndex = targetPage,
                     currentChapterIndex = validChapter,
-                    currentParagraphIndex = validPara,
+                    currentParagraphIndex = initialP?.startParagraphIndex ?: validOffset,
+                    currentCharOffset = initialP?.startCharInChapter ?: validOffset,
                     progressPercent = pct,
                     bookmarks = if (existingState.book?.fileHash == book.fileHash) existingState.bookmarks else emptyList(),
                     highlights = if (existingState.book?.fileHash == book.fileHash) existingState.highlights else emptyList(),
@@ -225,6 +232,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     settings = currentSettings,
                     currentChapterIndex = book.currentChapter.coerceAtLeast(0),
                     currentParagraphIndex = book.currentOffset.coerceAtLeast(0),
+                    currentCharOffset = book.currentOffset.coerceAtLeast(0),
                     progressPercent = book.progressPercent,
                     nextBookInSeries = nextInSeries,
                     showSeriesCompletionPrompt = false
@@ -288,14 +296,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             RecentBookCache.putParsedContent(app, book.fileHash, parsed, persistAsMostRecent = true)
 
             val validChapter = book.currentChapter.coerceIn(0, (parsed.chapters.size - 1).coerceAtLeast(0))
-            val validPara = book.currentOffset.coerceAtLeast(0)
+            val validOffset = book.currentOffset.coerceAtLeast(0)
 
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     chapters = parsed.chapters,
                     currentChapterIndex = validChapter,
-                    currentParagraphIndex = validPara
+                    currentParagraphIndex = validOffset,
+                    currentCharOffset = validOffset
                 )
             }
         }
@@ -343,10 +352,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         if (exactCached != null) {
             if (state.pages !== exactCached) {
                 val targetPage = ReaderPaginator.findPageIndexForPosition(
-                    exactCached,
-                    state.currentChapterIndex,
-                    state.currentParagraphIndex
+                    pages = exactCached,
+                    chapterIndex = state.currentChapterIndex,
+                    paragraphIndex = state.currentParagraphIndex,
+                    charOffset = state.currentCharOffset
                 )
+                val targetP = exactCached.getOrNull(targetPage)
                 val computedPct = if (exactCached.size <= 1) {
                     100f
                 } else {
@@ -356,6 +367,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         pages = exactCached,
                         currentPageIndex = targetPage,
+                        currentParagraphIndex = targetP?.startParagraphIndex ?: it.currentParagraphIndex,
+                        currentCharOffset = targetP?.startCharInChapter ?: it.currentCharOffset,
                         progressPercent = computedPct
                     )
                 }
@@ -367,6 +380,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         paginationJob = viewModelScope.launch {
             val curChap = _uiState.value.currentChapterIndex
             val curPara = _uiState.value.currentParagraphIndex
+            val curChar = _uiState.value.currentCharOffset
 
             // Fast first pass: if pages are currently empty and book has multiple chapters,
             // measure only the active chapter & neighbors first (~3ms) so the screen renders immediately!
@@ -392,7 +406,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         exactChapterIndices = activeWindow
                     )
                 }
-                val quickTarget = ReaderPaginator.findPageIndexForPosition(quickPages, curChap, curPara)
+                val quickTarget = ReaderPaginator.findPageIndexForPosition(
+                    pages = quickPages,
+                    chapterIndex = curChap,
+                    paragraphIndex = curPara,
+                    charOffset = curChar
+                )
+                val quickP = quickPages.getOrNull(quickTarget)
                 val quickPct = if (quickPages.size <= 1) {
                     100f
                 } else {
@@ -402,6 +422,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         pages = quickPages,
                         currentPageIndex = quickTarget,
+                        currentParagraphIndex = quickP?.startParagraphIndex ?: it.currentParagraphIndex,
+                        currentCharOffset = quickP?.startCharInChapter ?: it.currentCharOffset,
                         progressPercent = quickPct
                     )
                 }
@@ -428,7 +450,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
             val latestChap = _uiState.value.currentChapterIndex
             val latestPara = _uiState.value.currentParagraphIndex
-            val targetPage = ReaderPaginator.findPageIndexForPosition(pages, latestChap, latestPara)
+            val latestChar = _uiState.value.currentCharOffset
+            val targetPage = ReaderPaginator.findPageIndexForPosition(
+                pages = pages,
+                chapterIndex = latestChap,
+                paragraphIndex = latestPara,
+                charOffset = latestChar
+            )
+            val finalP = pages.getOrNull(targetPage)
             val computedPct = if (pages.size <= 1) {
                 100f
             } else {
@@ -438,6 +467,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     pages = pages,
                     currentPageIndex = targetPage,
+                    currentParagraphIndex = finalP?.startParagraphIndex ?: it.currentParagraphIndex,
+                    currentCharOffset = finalP?.startCharInChapter ?: it.currentCharOffset,
                     progressPercent = computedPct
                 )
             }
@@ -472,6 +503,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 currentPageIndex = clamped,
                 currentChapterIndex = page.chapterIndex,
                 currentParagraphIndex = page.startParagraphIndex,
+                currentCharOffset = page.startCharInChapter,
                 progressPercent = pct,
                 showSeriesCompletionPrompt = isAtEnd && it.nextBookInSeries != null,
                 returnTarget = updatedReturnTarget
@@ -480,7 +512,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
         persistReadingProgressDebounced(
             chapterIndex = page.chapterIndex,
-            offset = page.startParagraphIndex,
+            offset = page.startCharInChapter,
             progressPercent = pct
         )
     }
@@ -491,11 +523,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun onInfiniteScrollPositionChanged(
         chapterIndex: Int,
         paragraphIndex: Int,
+        charOffset: Int,
         overallProgressPercent: Float,
         isAtEnd: Boolean
     ) {
         val state = _uiState.value
-        val targetPage = ReaderPaginator.findPageIndexForPosition(state.pages, chapterIndex, paragraphIndex)
+        val targetPage = ReaderPaginator.findPageIndexForPosition(
+            pages = state.pages,
+            chapterIndex = chapterIndex,
+            paragraphIndex = paragraphIndex,
+            charOffset = charOffset
+        )
         val clampedPct = overallProgressPercent.coerceIn(0f, 100f)
 
         _uiState.update {
@@ -503,6 +541,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 currentPageIndex = targetPage,
                 currentChapterIndex = chapterIndex,
                 currentParagraphIndex = paragraphIndex,
+                currentCharOffset = charOffset,
                 progressPercent = clampedPct,
                 showSeriesCompletionPrompt = (isAtEnd || clampedPct >= 99.5f) && it.nextBookInSeries != null
             )
@@ -510,7 +549,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
         persistReadingProgressDebounced(
             chapterIndex = chapterIndex,
-            offset = paragraphIndex,
+            offset = if (charOffset >= 0) charOffset else paragraphIndex,
             progressPercent = clampedPct
         )
     }
@@ -635,7 +674,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val targetPage = when {
             byCharOffset >= 0 -> byCharOffset
             byTextMatch >= 0 -> byTextMatch
-            else -> ReaderPaginator.findPageIndexForPosition(pages, highlight.chapterIndex, highlight.startOffset)
+            else -> ReaderPaginator.findPageIndexForPosition(
+                pages = pages,
+                chapterIndex = highlight.chapterIndex,
+                paragraphIndex = highlight.startOffset,
+                charOffset = highlight.startOffset
+            )
         }
 
         if (targetPage >= 0 && targetPage != priorPageIndex) {
@@ -944,10 +988,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val clampedPct = state.progressPercent.coerceIn(0f, 100f)
         val isFinished = clampedPct >= 99.5f
         val now = System.currentTimeMillis()
+        val pages = state.pages
+        val page = pages.getOrNull(state.currentPageIndex)
+        val offset = if (book.format == BookFormat.PDF) {
+            state.currentPageIndex
+        } else {
+            page?.startCharInChapter ?: state.currentCharOffset
+        }
         updateCachedBookProgressInSnapshot(
             bookId = book.id,
             chapterIndex = state.currentChapterIndex,
-            offset = state.currentParagraphIndex,
+            offset = offset,
             progressPercent = clampedPct,
             isFinished = isFinished,
             lastReadAt = now
@@ -958,7 +1009,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 bookId = book.id,
                 progressPercent = clampedPct,
                 currentChapter = state.currentChapterIndex,
-                currentOffset = state.currentParagraphIndex,
+                currentOffset = offset,
                 isFinished = isFinished,
                 lastReadAt = now
             )

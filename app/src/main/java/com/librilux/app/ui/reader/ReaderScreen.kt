@@ -272,7 +272,7 @@ fun ReaderScreen(
             val textMeasurer = rememberTextMeasurer(cacheSize = 64)
 
             val topPadDp = settings.topMarginDp.coerceIn(0, 64).dp
-            val bottomFooterPadDp = (settings.bottomMarginDp.coerceIn(0, 64) + 22).dp
+            val bottomFooterPadDp = (settings.bottomMarginDp.coerceIn(0, 64) + 38).dp
 
             val usableWidthPx = with(densityObj) {
                 (maxWidth - (settings.horizontalMarginDp * 2).dp).roundToPx().coerceAtLeast(100)
@@ -441,12 +441,12 @@ fun ReaderScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(palette.background.copy(alpha = 0.94f))
+                        .background(palette.background.copy(alpha = 0.98f))
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = settings.horizontalMarginDp.dp, vertical = 3.dp),
+                            .padding(horizontal = settings.horizontalMarginDp.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1098,7 +1098,7 @@ private fun ReflowableInfiniteScrollViewport(
     headingTextStyle: TextStyle,
     subheadingTextStyle: TextStyle,
     palette: ReaderSurfacePalette,
-    onPositionChanged: (chapterIndex: Int, paragraphIndex: Int, progressPct: Float, isAtEnd: Boolean) -> Unit,
+    onPositionChanged: (chapterIndex: Int, paragraphIndex: Int, charOffset: Int, progressPct: Float, isAtEnd: Boolean) -> Unit,
     onToggleHud: () -> Unit,
     onSelectTextForHighlight: (PendingHighlightSelection) -> Unit,
     onTapExistingHighlight: (HighlightEntity) -> Unit,
@@ -1156,7 +1156,7 @@ private fun ReflowableInfiniteScrollViewport(
     val initialListIndex = remember(flatItems) {
         flatItems.indexOfFirst {
             it.chapterIndex == uiState.currentChapterIndex &&
-                it.paragraphIndex >= uiState.currentParagraphIndex
+                (if (uiState.currentCharOffset > 0) it.charEndInChapter > uiState.currentCharOffset else it.paragraphIndex >= uiState.currentParagraphIndex)
         }.coerceAtLeast(0)
     }
 
@@ -1191,7 +1191,7 @@ private fun ReflowableInfiniteScrollViewport(
                 } else {
                     ((firstIdx + 1).toFloat() / flatItems.size.toFloat() * 100f).coerceIn(0f, 100f)
                 }
-                onPositionChanged(item.chapterIndex, item.paragraphIndex, pct, atBottom)
+                onPositionChanged(item.chapterIndex, item.paragraphIndex, item.charStartInChapter, pct, atBottom)
             }
     }
 
@@ -1201,7 +1201,7 @@ private fun ReflowableInfiniteScrollViewport(
             start = uiState.settings.horizontalMarginDp.dp,
             end = uiState.settings.horizontalMarginDp.dp,
             top = (uiState.settings.topMarginDp + 8).dp,
-            bottom = (uiState.settings.bottomMarginDp + 44).dp
+            bottom = (uiState.settings.bottomMarginDp + 48).dp
         ),
         verticalArrangement = Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp),
         modifier = Modifier

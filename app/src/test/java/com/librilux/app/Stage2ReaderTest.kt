@@ -271,6 +271,50 @@ class Stage2ReaderTest {
         assertTrue(illustHeightPx in 500..990)
     }
 
+    @Test
+    fun `findPageIndexForPosition resolves exact page without jumping 1 page backwards on split paragraphs`() {
+        val chapters = listOf(
+            BookChapter(
+                index = 0,
+                title = "Chapter 1",
+                paragraphs = List(8) { idx ->
+                    "Paragraph $idx. This is a moderately long paragraph designed to fill page space so paragraphs split cleanly across pages."
+                }
+            )
+        )
+
+        val pages = ReaderPaginator.paginate(
+            chapters = chapters,
+            settings = ReaderSettings(fontSizeSp = 20f, bottomMarginDp = 16),
+            viewportWidthDp = 360,
+            viewportHeightDp = 640
+        )
+
+        assertTrue(pages.size >= 2)
+
+        // Find a page that starts with a continuation or paragraph index > 0
+        val secondPage = pages[1]
+        val secondPageStartP = secondPage.startParagraphIndex
+        val secondPageStartChar = secondPage.startCharInChapter
+
+        // Resolving by second page's startParagraphIndex should accurately return page 1 (NOT page 0)
+        val resolvedByPara = ReaderPaginator.findPageIndexForPosition(
+            pages = pages,
+            chapterIndex = 0,
+            paragraphIndex = secondPageStartP
+        )
+        assertEquals(1, resolvedByPara)
+
+        // Resolving by exact character offset should also return page 1
+        val resolvedByChar = ReaderPaginator.findPageIndexForPosition(
+            pages = pages,
+            chapterIndex = 0,
+            paragraphIndex = secondPageStartP,
+            charOffset = secondPageStartChar
+        )
+        assertEquals(1, resolvedByChar)
+    }
+
     private fun sampleSeriesBook(id: Long, title: String, idx: Double) = BookItem(
         id = id,
         title = title,

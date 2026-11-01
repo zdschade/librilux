@@ -227,7 +227,7 @@ object ReaderPaginator {
                         layout.size.height.toFloat()
                     }
 
-                    if (layout.size.height <= remainingPx + 2 || lastLineBottom <= remainingPx + 2f) {
+                    if (layout.size.height <= remainingPx || lastLineBottom <= remainingPx.toFloat()) {
                         // Entire remaining paragraph fits on the current page
                         val startInChap = blockBaseCharInChapter + sliceOffsetInPara
                         currentPageParas.add(
@@ -252,7 +252,7 @@ object ReaderPaginator {
                     // Find the last line that fits in `remainingPx`
                     var lastFitLine = -1
                     for (lineIdx in 0 until layout.lineCount) {
-                        if (layout.getLineBottom(lineIdx) <= remainingPx + 2f) {
+                        if (layout.getLineBottom(lineIdx) <= remainingPx.toFloat()) {
                             lastFitLine = lineIdx
                         } else {
                             break
@@ -311,7 +311,7 @@ object ReaderPaginator {
                         val freshRemainingPx = usableHeightPx - usedHeightPx - gapBefore
                         var pageFitLine = 0
                         for (lineIdx in 0 until layout.lineCount) {
-                            if (layout.getLineBottom(lineIdx) <= freshRemainingPx + 2f) {
+                            if (layout.getLineBottom(lineIdx) <= freshRemainingPx.toFloat()) {
                                 pageFitLine = lineIdx
                             } else {
                                 break
@@ -506,7 +506,7 @@ object ReaderPaginator {
         if (chapters.isEmpty()) return emptyList()
 
         val usableWidthDp = (viewportWidthDp - settings.horizontalMarginDp * 2).coerceAtLeast(180).toFloat()
-        val usableHeightDp = (viewportHeightDp - 36).coerceAtLeast(240).toFloat()
+        val usableHeightDp = (viewportHeightDp - settings.topMarginDp.coerceIn(0, 64) - (settings.bottomMarginDp.coerceIn(0, 64) + 38)).coerceAtLeast(240).toFloat()
         val lineHeightDp = (settings.fontSizeSp * settings.lineHeightMultiplier).coerceAtLeast(14f)
         val paraGapDp = settings.paragraphSpacingDp.toFloat().coerceAtLeast(0f)
 
@@ -750,24 +750,58 @@ object ReaderPaginator {
     }
 
     /**
-     * Finds the [ReaderPage] index matching a given `(chapterIndex, paragraphIndex)`.
+     * Finds the [ReaderPage] index matching a given position.
+     * Supports both exact character offsets within a chapter and paragraph indices.
      */
     fun findPageIndexForPosition(
         pages: List<ReaderPage>,
         chapterIndex: Int,
-        paragraphIndex: Int
+        paragraphIndex: Int = 0,
+        charOffset: Int = -1
     ): Int {
         if (pages.isEmpty()) return 0
-        val exact = pages.indexOfFirst { page ->
-            page.chapterIndex == chapterIndex &&
-                paragraphIndex in page.startParagraphIndex..max(page.startParagraphIndex, page.endParagraphIndex)
+        val chapterPages = pages.filter { it.chapterIndex == chapterIndex }
+        if (chapterPages.isEmpty()) {
+            val firstInBook = pages.firstOrNull()?.globalPageIndex ?: 0
+            return firstInBook
         }
-        if (exact >= 0) return exact
 
-        val firstInChapter = pages.indexOfFirst { it.chapterIndex == chapterIndex }
-        if (firstInChapter >= 0) return firstInChapter
+        // 1. If explicit non-negative charOffset is provided, find the page containing this character offset
+        if (charOffset >= 0) {
+            val byChar = chapterPages.indexOfFirst { page ->
+                charOffset >= page.startCharInChapter &&
+                    (charOffset < page.endCharInChapter || page == chapterPages.last())
+            }
+            if (byChar >= 0) return chapterPages[byChar].globalPageIndex
+        }
 
-        return 0
+        // 2. If paragraphIndex exceeds the max paragraph in this chapter, it's actually a character offset!
+        val maxPara = chapterPages.maxOfOrNull { it.endParagraphIndex } ?: 0
+        if (paragraphIndex > maxPara) {
+            val byChar = chapterPages.indexOfFirst { page ->
+                paragraphIndex >= page.startCharInChapter &&
+                    (paragraphIndex < page.endCharInChapter || page == chapterPages.last())
+            }
+            if (byChar >= 0) return chapterPages[byChar].globalPageIndex
+        }
+
+        // 3. Exact start paragraph match: prefer the page that STARTS with this paragraph!
+        // When a paragraph is sliced across pages (e.g. Page 4 ends with paragraph 10
+        // and Page 5 starts with the continuation of paragraph 10), Page 5 has startParagraphIndex == 10.
+        // Returning Page 5 prevents the reader from reopening 1 page backwards.
+        val byStartPara = chapterPages.indexOfFirst { page ->
+            page.startParagraphIndex == paragraphIndex
+        }
+        if (byStartPara >= 0) return chapterPages[byStartPara].globalPageIndex
+
+        // 4. Any page containing this paragraph within its start..end range
+        val byRange = chapterPages.indexOfFirst { page ->
+            paragraphIndex in page.startParagraphIndex..max(page.startParagraphIndex, page.endParagraphIndex)
+        }
+        if (byRange >= 0) return chapterPages[byRange].globalPageIndex
+
+        // 5. Fallback: first page of this chapter
+        return chapterPages.first().globalPageIndex
     }
 
     /**

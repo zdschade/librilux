@@ -32,8 +32,9 @@ All UI screens and components (`com.librilux.app.ui.theme`) adhere to a minimal,
   - Keep the industrial visual aesthetic (sharp `1dp` hairline borders, high-contrast monochrome + International Orange, monospace badges), but **DO NOT use sci-fi/technical flavor text** (no `SYS // E-READER.01`, `VOLS`, `SPEC`, etc.). Keep all text simple, clean, and direct.
   - Top bar buttons remain compact: `FIND`, `DRK`/`LGT`, `+ IMPORT`, `CFG`.
   - Sorting and display options live in a compact dropdown right next to the `ALL` and `+ SHELVES` row.
-- **Logo Placeholder**:
-  - Top bar includes a dedicated industrial brand frame (`LogoPlaceholder`) with `LIBRILUX` designed to be cleanly swapped with a vector logo asset later.
+- **Logo Asset & Brand Frame**:
+  - Vector logo source is preserved in `artwork/librilux.svg` and rendered natively via `ic_librilux_logo.xml` and `ic_launcher_foreground.xml`.
+  - Top bar includes a dedicated industrial brand frame (`LogoPlaceholder`) featuring the vector logo mark inside a 28x28dp bordered frame alongside the `LIBRILUX` wordmark and signal accent.
 
 ---
 

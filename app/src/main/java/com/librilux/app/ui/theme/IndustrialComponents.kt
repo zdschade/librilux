@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,18 +39,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.librilux.app.R
 import com.librilux.app.data.storage.CoverBitmapCache
 import com.librilux.app.domain.model.BookFormat
 
 /**
- * Reserved industrial placeholder frame for the Librilux logo.
- * Designed so a vector logo asset can be dropped in later without layout changes.
+ * Industrial brand frame for the Librilux logo.
+ * Displays the vector logo mark inside an industrial border alongside the brand wordmark.
  */
 @Composable
 fun LogoPlaceholder(
@@ -61,7 +64,7 @@ fun LogoPlaceholder(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Reserved 28x28dp geometric frame for future logo mark
+        // 28x28dp geometric frame for logo mark
         Box(
             modifier = Modifier
                 .size(28.dp)
@@ -69,27 +72,12 @@ fun LogoPlaceholder(
                 .background(colors.surface),
             contentAlignment = Alignment.Center
         ) {
-            Canvas(modifier = Modifier.size(16.dp)) {
-                val stroke = 1.5.dp.toPx()
-                // Crosshair + crimson dot-matrix accent
-                drawLine(
-                    color = colors.inkPrimary,
-                    start = Offset(0f, size.height * 0.25f),
-                    end = Offset(size.width, size.height * 0.25f),
-                    strokeWidth = stroke
-                )
-                drawLine(
-                    color = colors.accentOrange,
-                    start = Offset(0f, size.height * 0.55f),
-                    end = Offset(size.width * 0.65f, size.height * 0.55f),
-                    strokeWidth = stroke
-                )
-                drawCircle(
-                    color = colors.accentRed,
-                    radius = 2.5.dp.toPx(),
-                    center = Offset(size.width * 0.82f, size.height * 0.78f)
-                )
-            }
+            Icon(
+                painter = painterResource(id = R.drawable.ic_librilux_logo),
+                contentDescription = "Librilux Logo",
+                modifier = Modifier.size(18.dp),
+                tint = Color.Unspecified
+            )
         }
 
         Row(

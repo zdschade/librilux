@@ -3,7 +3,7 @@
 A fast, lightweight, native Android eReader written in Kotlin and Jetpack Compose. Supports OPDS libraries and a handful of third party integrations. Created because I wasn't 100% happy with any existing solutions, so I slopped together my own.
 
 > [!IMPORTANT]
-> This app was 100% vibe coded, originally only for my own purposes. Functionality may be inconsistent, source code may be slop. Proceed at your own risk.
+> This app was 100% vibe coded, originally only for my own purposes. Functionality may be inconsistent, source code may be slop. Proceed at your own risk. (Logo was made by hand)
 
 ## Key Features:
 - Your standard library and reader.

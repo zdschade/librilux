@@ -810,6 +810,8 @@ object BookContentParser {
                     localTagName == "tr" || localTagName == "hr" || localTagName == "pre"
 
                 if (isBlock) {
+                    val isContainerBlock = localTagName == "div" || localTagName == "blockquote" ||
+                        localTagName == "section" || localTagName == "article"
                     if (isClosing) {
                         if (inHeadingLevel in 1..3 && chapterHeading == null) {
                             val hText = headingBuilder.toString().trim()
@@ -821,15 +823,22 @@ object BookContentParser {
                         inHeadingLevel = 0
                         headingBuilder.setLength(0)
                         flushCurrentParagraph()
+                        val idxInStack = styleStack.indexOfLast { it.tagName == localTagName }
+                        if (idxInStack >= 0) {
+                            styleStack.removeAt(idxInStack)
+                        }
                     } else {
                         flushCurrentParagraph()
                         val tagDefaultFlags = mergedCss["tag:$localTagName"] ?: 0
                         val attrFlags = tagDefaultFlags or extractStyleFlagsFromAttributes(attrString, mergedCss)
-                        currentBlockAlignOverride = when {
+                        val alignOverride = when {
                             (attrFlags and RichTextStyles.ALIGN_LEFT) != 0 -> "LEFT"
                             (attrFlags and RichTextStyles.ALIGN_RIGHT) != 0 -> "RIGHT"
                             (attrFlags and RichTextStyles.ALIGN_CENTER) != 0 -> "CENTER"
                             else -> null
+                        }
+                        if (alignOverride != null || !isContainerBlock) {
+                            currentBlockAlignOverride = alignOverride
                         }
                         if (localTagName.length == 2 && localTagName[0] == 'h' && localTagName[1] in '1'..'6') {
                             inHeadingLevel = localTagName[1] - '0'
@@ -901,7 +910,9 @@ object BookContentParser {
                     i++
                 }
             } else {
-                if (ch.isWhitespace() || ch == '\u00A0') {
+                if (ch == '\u00AD' || ch == '\u200B' || ch == '\uFEFF') {
+                    // Strip invisible soft-hyphen and zero-width characters so Compose Hyphens.Auto handles line breaks cleanly
+                } else if (ch.isWhitespace() || ch == '\u00A0') {
                     if (!lastWasSpace && currentText.isNotEmpty()) {
                         currentText.append(' ')
                         if (inHeadingLevel in 1..3) headingBuilder.append(' ')
@@ -1140,13 +1151,16 @@ object BookContentParser {
     private fun decodeSingleEntity(entity: String): String? {
         if (entity.startsWith("#x") || entity.startsWith("#X")) {
             val code = entity.substring(2).toIntOrNull(16)
+            if (code == 0xAD || code == 0x200B || code == 0xFEFF) return ""
             return if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else null
         }
         if (entity.startsWith("#")) {
             val code = entity.substring(1).toIntOrNull()
+            if (code == 173 || code == 8203 || code == 65279) return ""
             return if (code != null && code in 32..0x10FFFF) String(Character.toChars(code)) else null
         }
         return when (entity.lowercase()) {
+            "shy", "zwsp" -> ""
             "nbsp" -> " "
             "amp" -> "&"
             "lt" -> "<"

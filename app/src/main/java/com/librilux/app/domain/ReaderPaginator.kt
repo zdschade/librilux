@@ -8,7 +8,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Constraints
 import com.librilux.app.data.parser.SeriesHeuristics
@@ -99,7 +101,7 @@ object ReaderPaginator {
     ): List<ReaderPage> {
         if (chapters.isEmpty() || usableWidthPx <= 50 || usableHeightPx <= 50) return emptyList()
 
-        val widthConstraints = Constraints(maxWidth = usableWidthPx)
+        val widthConstraints = Constraints(minWidth = usableWidthPx, maxWidth = usableWidthPx)
         val allPages = mutableListOf<ReaderPage>()
 
         for (chapter in chapters) {
@@ -122,9 +124,14 @@ object ReaderPaginator {
             }
 
             // 1. Measure & add chapter title at top of first page of chapter
+            val headingAlign = when (chapter.headingAlignOverride) {
+                "LEFT" -> TextAlign.Start
+                "RIGHT" -> TextAlign.End
+                else -> TextAlign.Center
+            }
             val headingLayout = textMeasurer.measure(
                 text = AnnotatedString(chapter.title),
-                style = headingStyle,
+                style = headingStyle.copy(textAlign = headingAlign),
                 constraints = widthConstraints
             )
             currentPageParas.add(
@@ -138,7 +145,11 @@ object ReaderPaginator {
                     textAlignOverride = chapter.headingAlignOverride
                 )
             )
-            usedHeightPx = headingLayout.size.height + headingBottomPadPx
+            val headingMeasuredHeight = max(
+                headingLayout.size.height,
+                if (headingLayout.lineCount > 0) kotlin.math.ceil(headingLayout.getLineBottom(headingLayout.lineCount - 1).toDouble()).toInt() else 0
+            )
+            usedHeightPx = headingMeasuredHeight + headingBottomPadPx
 
             val blocks = if (chapter.blocks.isNotEmpty()) {
                 chapter.blocks
@@ -225,12 +236,16 @@ object ReaderPaginator {
                         style = activeStyle,
                         constraints = widthConstraints
                     )
+                    val fullParaHeightPx = max(
+                        layout.size.height,
+                        if (layout.lineCount > 0) kotlin.math.ceil(layout.getLineBottom(layout.lineCount - 1).toDouble()).toInt() else 0
+                    )
 
                     val gapBefore = if (currentPageParas.isEmpty()) 0 else paraGapPx
                     val remainingPx = usableHeightPx - usedHeightPx - gapBefore
 
                     // Paragraph fits completely if its rendered height fits in remainingPx
-                    if (layout.size.height <= remainingPx) {
+                    if (fullParaHeightPx <= remainingPx) {
                         val startInChap = blockBaseCharInChapter + sliceOffsetInPara
                         currentPageParas.add(
                             PageParagraph(
@@ -247,7 +262,7 @@ object ReaderPaginator {
                                 continuesOnNextPage = false
                             )
                         )
-                        usedHeightPx += gapBefore + layout.size.height
+                        usedHeightPx += gapBefore + fullParaHeightPx
                         break
                     }
 
@@ -255,7 +270,7 @@ object ReaderPaginator {
                     // Find the last line that fits within remainingPx
                     var lastFitLine = -1
                     for (lineIdx in 0 until layout.lineCount) {
-                        if (layout.getLineBottom(lineIdx) <= remainingPx.toFloat()) {
+                        if (kotlin.math.ceil(layout.getLineBottom(lineIdx).toDouble()).toInt() <= remainingPx) {
                             lastFitLine = lineIdx
                         } else {
                             break
@@ -286,20 +301,46 @@ object ReaderPaginator {
                         val rawSplitIdx = layout.getLineEnd(candidateLine, visibleEnd = false)
                             .coerceIn(1, remainingText.length)
                         val safeSplitIdx = findSafeWordSplitIndex(remainingText, rawSplitIdx)
+                        val brokenByAutoHyphen = safeSplitIdx < rawSplitIdx &&
+                            rawSplitIdx < remainingText.length &&
+                            !remainingText[rawSplitIdx - 1].isWhitespace() &&
+                            !remainingText[rawSplitIdx].isWhitespace()
 
-                        if (safeSplitIdx > 0) {
-                            val firstPartTrimmed = remainingText.substring(0, safeSplitIdx).trimEnd()
+                        val splitCandidates = if (brokenByAutoHyphen && safeSplitIdx > 0) {
+                            listOf(rawSplitIdx to true, safeSplitIdx to false)
+                        } else if (brokenByAutoHyphen) {
+                            listOf(rawSplitIdx to true)
+                        } else if (safeSplitIdx > 0) {
+                            listOf(safeSplitIdx to false)
+                        } else {
+                            emptyList()
+                        }
+
+                        var candidateMatched = false
+                        for ((splitIdx, appendHyphen) in splitCandidates) {
+                            val firstPartTrimmed = remainingText.substring(0, splitIdx).trimEnd()
                             if (firstPartTrimmed.isNotEmpty()) {
-                                val firstSpans = sliceSpans(remainingSpans, 0, firstPartTrimmed.length)
-                                val testAnnotated = buildMeasuredAnnotatedString(firstPartTrimmed, firstSpans)
+                                val endsWithSoftHyphen = firstPartTrimmed.endsWith('\u00AD')
+                                val firstPartDisplay = when {
+                                    endsWithSoftHyphen -> firstPartTrimmed.dropLast(1) + "-"
+                                    appendHyphen && !firstPartTrimmed.endsWith('-') && !firstPartTrimmed.endsWith('—') && !firstPartTrimmed.endsWith('–') ->
+                                        "$firstPartTrimmed-"
+                                    else -> firstPartTrimmed
+                                }
+                                val firstSpans = sliceSpans(remainingSpans, 0, firstPartDisplay.length)
+                                val testAnnotated = buildMeasuredAnnotatedString(firstPartDisplay, firstSpans)
                                 val sliceLayout = textMeasurer.measure(
                                     text = testAnnotated,
                                     style = activeStyle,
                                     constraints = widthConstraints
                                 )
+                                val sliceHeightPx = max(
+                                    sliceLayout.size.height,
+                                    if (sliceLayout.lineCount > 0) kotlin.math.ceil(sliceLayout.getLineBottom(sliceLayout.lineCount - 1).toDouble()).toInt() else 0
+                                )
 
-                                val fits = sliceLayout.size.height <= remainingPx ||
-                                    (!isPagePopulated && candidateLine == 0)
+                                val fits = sliceHeightPx <= remainingPx ||
+                                    (!isPagePopulated && candidateLine == 0 && sliceLayout.lineCount <= 1)
 
                                 if (fits) {
                                     val startInChap = blockBaseCharInChapter + sliceOffsetInPara
@@ -307,7 +348,7 @@ object ReaderPaginator {
                                         PageParagraph(
                                             chapterIndex = chapter.index,
                                             paragraphIndex = pIdx,
-                                            text = firstPartTrimmed,
+                                            text = firstPartDisplay,
                                             spans = firstSpans,
                                             charStartInParagraph = sliceOffsetInPara,
                                             charStartInChapter = startInChap,
@@ -315,13 +356,13 @@ object ReaderPaginator {
                                             isSubheading = block.isSubheading,
                                             textAlignOverride = effectiveTextAlign,
                                             isContinuationFromPreviousPage = isContinuation,
-                                            continuesOnNextPage = safeSplitIdx < remainingText.length
+                                            continuesOnNextPage = splitIdx < remainingText.length
                                         )
                                     )
-                                    usedHeightPx += gapBefore + sliceLayout.size.height
+                                    usedHeightPx += gapBefore + sliceHeightPx
                                     flushPage(filledScreen = true)
 
-                                    var nextStart = safeSplitIdx
+                                    var nextStart = splitIdx
                                     while (nextStart < remainingText.length && remainingText[nextStart].isWhitespace()) {
                                         nextStart++
                                     }
@@ -333,10 +374,12 @@ object ReaderPaginator {
                                         sliceOffsetInPara += nextStart
                                     }
                                     sliceSuccess = true
+                                    candidateMatched = true
                                     break
                                 }
                             }
                         }
+                        if (candidateMatched) break
                         candidateLine--
                     }
 
@@ -367,7 +410,12 @@ object ReaderPaginator {
                                     continuesOnNextPage = fallbackSplit < remainingText.length
                                 )
                             )
-                            usedHeightPx += gapBefore + layout.getLineBottom(0).toInt()
+                            val fallbackLineHeightPx = if (layout.lineCount > 0) {
+                                kotlin.math.ceil(layout.getLineBottom(0).toDouble()).toInt()
+                            } else {
+                                layout.size.height
+                            }
+                            usedHeightPx += gapBefore + fallbackLineHeightPx
                             flushPage(filledScreen = true)
 
                             var nextStart = fallbackSplit
@@ -512,11 +560,25 @@ object ReaderPaginator {
                 val e = sp.end.coerceIn(0, text.length)
                 if (e <= s) continue
                 val flags = sp.styleFlags
+                val decoration = when {
+                    (flags and RichTextStyles.UNDERLINE) != 0 && (flags and RichTextStyles.STRIKETHROUGH) != 0 ->
+                        TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                    (flags and RichTextStyles.UNDERLINE) != 0 -> TextDecoration.Underline
+                    (flags and RichTextStyles.STRIKETHROUGH) != 0 -> TextDecoration.LineThrough
+                    else -> null
+                }
+                val baseline = when {
+                    (flags and RichTextStyles.SUPERSCRIPT) != 0 -> BaselineShift.Superscript
+                    (flags and RichTextStyles.SUBSCRIPT) != 0 -> BaselineShift.Subscript
+                    else -> null
+                }
                 addStyle(
                     style = SpanStyle(
                         fontWeight = if ((flags and RichTextStyles.BOLD) != 0) FontWeight.Bold else null,
                         fontStyle = if ((flags and RichTextStyles.ITALIC) != 0) FontStyle.Italic else null,
-                        fontFamily = if ((flags and RichTextStyles.MONOSPACE) != 0) FontFamily.Monospace else null
+                        fontFamily = if ((flags and RichTextStyles.MONOSPACE) != 0) FontFamily.Monospace else null,
+                        textDecoration = decoration,
+                        baselineShift = baseline
                     ),
                     start = s,
                     end = e
@@ -569,7 +631,8 @@ object ReaderPaginator {
                     chapterIndex = chapter.index,
                     paragraphIndex = 0,
                     text = chapter.title,
-                    isChapterTitle = true
+                    isChapterTitle = true,
+                    textAlignOverride = chapter.headingAlignOverride
                 )
             )
             usedHeightDp += lineHeightDp * 1.6f + paraGapDp
@@ -591,11 +654,13 @@ object ReaderPaginator {
                 if (block.isImage) {
                     val imgHeightDp = (usableWidthDp / block.imageAspectRatio.coerceIn(0.3f, 3.5f))
                         .coerceIn(90f, usableHeightDp * 0.76f)
+                    val gapBefore = if (currentPageParas.isEmpty()) 0f else paraGapDp
                     if (currentPageParas.isNotEmpty() &&
-                        usableHeightDp - usedHeightDp < imgHeightDp
+                        usableHeightDp - usedHeightDp - gapBefore < imgHeightDp
                     ) {
                         flushPage()
                     }
+                    val gapAfterFlush = if (currentPageParas.isEmpty()) 0f else paraGapDp
                     currentPageParas.add(
                         PageParagraph(
                             chapterIndex = chapter.index,
@@ -604,10 +669,12 @@ object ReaderPaginator {
                             charStartInChapter = blockBaseCharInChapter,
                             charEndInChapter = blockBaseCharInChapter,
                             imageEntryPath = block.imageEntryPath,
-                            imageAspectRatio = block.imageAspectRatio
+                            imageAspectRatio = block.imageAspectRatio,
+                            imageIntrinsicWidth = block.imageIntrinsicWidth,
+                            imageIntrinsicHeight = block.imageIntrinsicHeight
                         )
                     )
-                    usedHeightDp += imgHeightDp + paraGapDp
+                    usedHeightDp += gapAfterFlush + imgHeightDp
                     continue
                 }
 
@@ -620,10 +687,14 @@ object ReaderPaginator {
                 var remainingSpans = block.spans
 
                 while (remainingText.isNotEmpty()) {
+                    val isAsterism = isAsterismIndicator(fullText)
+                    val effectiveTextAlign = block.textAlignOverride ?: if (isAsterism) "CENTER" else null
                     val lineEnds = wrapLinesHeuristic(remainingText, maxCharsPerLine)
                     val totalLines = lineEnds.size.coerceAtLeast(1)
-                    val remainingDp = usableHeightDp - usedHeightDp
+                    val gapBefore = if (currentPageParas.isEmpty()) 0f else paraGapDp
+                    val remainingDp = usableHeightDp - usedHeightDp - gapBefore
                     val fittingLines = floor(remainingDp / lineHeightDp).toInt()
+                    val canSplitParagraph = settings.breakParagraphsAcrossPages && !block.isSubheading
 
                     if (totalLines <= fittingLines) {
                         val startInChap = blockBaseCharInChapter + sliceOffsetInPara
@@ -637,13 +708,14 @@ object ReaderPaginator {
                                 charStartInChapter = startInChap,
                                 charEndInChapter = startInChap + remainingText.length,
                                 isSubheading = block.isSubheading,
+                                textAlignOverride = effectiveTextAlign,
                                 isContinuationFromPreviousPage = sliceOffsetInPara > 0,
                                 continuesOnNextPage = false
                             )
                         )
-                        usedHeightDp += totalLines * lineHeightDp + paraGapDp
+                        usedHeightDp += gapBefore + totalLines * lineHeightDp
                         break
-                    } else if (fittingLines >= 1 && !block.isSubheading && totalLines >= 2) {
+                    } else if (fittingLines >= 1 && canSplitParagraph && totalLines >= 2) {
                         val safeFitLines = fittingLines.coerceIn(1, totalLines - 1)
                         val splitCharIdx = lineEnds[safeFitLines - 1].coerceIn(1, remainingText.length)
                         val firstPartTrimmed = remainingText.substring(0, splitCharIdx).trimEnd()
@@ -659,6 +731,8 @@ object ReaderPaginator {
                                     charStartInParagraph = sliceOffsetInPara,
                                     charStartInChapter = startInChap,
                                     charEndInChapter = startInChap + firstPartTrimmed.length,
+                                    isSubheading = block.isSubheading,
+                                    textAlignOverride = effectiveTextAlign,
                                     isContinuationFromPreviousPage = sliceOffsetInPara > 0,
                                     continuesOnNextPage = true
                                 )
@@ -697,6 +771,7 @@ object ReaderPaginator {
                                 charStartInChapter = startInChap,
                                 charEndInChapter = startInChap + chunkText.length,
                                 isSubheading = block.isSubheading,
+                                textAlignOverride = effectiveTextAlign,
                                 isContinuationFromPreviousPage = sliceOffsetInPara > 0,
                                 continuesOnNextPage = splitCharIdx < remainingText.length
                             )
@@ -815,6 +890,9 @@ object ReaderPaginator {
                 textAlign = TextAlign.End,
                 textIndent = TextIndent.None
             )
+            textAlignOverride == "LEFT" -> base.copy(
+                textAlign = TextAlign.Start
+            )
             else -> base
         }
     }
@@ -827,9 +905,9 @@ object ReaderPaginator {
         if (rawSplitIdx >= text.length) return text.length
         if (rawSplitIdx <= 0) return 0
 
-        // If rawSplitIdx is already immediately after a whitespace or dash:
+        // If rawSplitIdx is already immediately after a whitespace, dash, or soft hyphen:
         val prevChar = text[rawSplitIdx - 1]
-        if (prevChar.isWhitespace() || prevChar == '—' || prevChar == '–' || prevChar == '-') {
+        if (prevChar.isWhitespace() || prevChar == '—' || prevChar == '–' || prevChar == '-' || prevChar == '\u00AD') {
             return rawSplitIdx
         }
 
@@ -838,10 +916,10 @@ object ReaderPaginator {
             return rawSplitIdx
         }
 
-        // Search backward for the nearest word or dash boundary
+        // Search backward for the nearest word, dash, or soft hyphen boundary
         for (i in (rawSplitIdx - 1) downTo 1) {
             val c = text[i]
-            if (c.isWhitespace() || c == '—' || c == '–' || c == '-') {
+            if (c.isWhitespace() || c == '—' || c == '–' || c == '-' || c == '\u00AD') {
                 return i + 1
             }
         }
@@ -869,6 +947,12 @@ object ReaderPaginator {
 
         // 1. If explicit non-negative charOffset is provided, find the page containing this character offset
         if (charOffset >= 0) {
+            // Prefer the page that starts at or contains this character offset without matching a previous page's exclusive endCharInChapter
+            val byStartChar = chapterPages.indexOfFirst { page ->
+                page.startCharInChapter == charOffset
+            }
+            if (byStartChar >= 0) return chapterPages[byStartChar].globalPageIndex
+
             val byChar = chapterPages.indexOfFirst { page ->
                 charOffset >= page.startCharInChapter &&
                     (charOffset < page.endCharInChapter || page == chapterPages.last())

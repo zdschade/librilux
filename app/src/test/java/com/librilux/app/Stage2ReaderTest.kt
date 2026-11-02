@@ -546,6 +546,63 @@ class Stage2ReaderTest {
         assertEquals("explored, but she thinks", secondPart)
     }
 
+    @Test
+    fun `BookContentParser preserves user alignment when wrapper div has text-align center`() {
+        val html = """
+            <html><body>
+              <style>.wrapper { text-align: center; }</style>
+              <div class="wrapper">
+                <h1>Chapter 1</h1>
+                <p>First body paragraph should use user alignment, not wrapper center.</p>
+                <p style="text-align: center">* * *</p>
+                <p>Second body paragraph.</p>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val extract = BookContentParser.extractHtmlHeadingAndParagraphs(html)
+        assertEquals("Chapter 1", extract.heading)
+        val bodyPara1 = extract.blocks.first { it.text.contains("First body paragraph") }
+        assertEquals(null, bodyPara1.textAlignOverride)
+        val asterism = extract.blocks.first { it.text.contains("* * *") }
+        assertEquals("CENTER", asterism.textAlignOverride)
+    }
+
+    @Test
+    fun `BookContentParser strips soft hyphens so words do not break mid-word unexpectedly`() {
+        val html = """
+            <html><body>
+              <h1>Chapter 1</h1>
+              <p>She hasn't yet ex&shy;plored&#173; the an&#xAD;cient library.</p>
+            </body></html>
+        """.trimIndent()
+        val extract = BookContentParser.extractHtmlHeadingAndParagraphs(html)
+        val bodyPara = extract.blocks.first { it.text.contains("explored") }
+        assertEquals("She hasn't yet explored the ancient library.", bodyPara.text)
+    }
+
+    @Test
+    fun `paginate respects breakParagraphsAcrossPages setting when disabled`() {
+        val longPara1 = "First paragraph. " + "Words that span multiple lines on a compact viewport. ".repeat(6)
+        val longPara2 = "Second paragraph. " + "More words that also span multiple lines on the page. ".repeat(6)
+        val chapters = listOf(
+            BookChapter(
+                index = 0,
+                title = "Chapter 1",
+                paragraphs = listOf(longPara1, longPara2)
+            )
+        )
+
+        val pagesNoSplit = ReaderPaginator.paginate(
+            chapters = chapters,
+            settings = ReaderSettings(fontSizeSp = 20f, breakParagraphsAcrossPages = false),
+            viewportWidthDp = 340,
+            viewportHeightDp = 420
+        )
+        assertTrue(pagesNoSplit.size >= 2)
+        // When paragraph fits on a single page on its own, it should not be split across pages
+        assertFalse(pagesNoSplit[0].paragraphs.last().continuesOnNextPage)
+    }
+
     private fun sampleSeriesBook(id: Long, title: String, idx: Double) = BookItem(
         id = id,
         title = title,

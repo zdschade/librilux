@@ -70,11 +70,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Constraints
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -305,12 +307,17 @@ fun ReaderScreen(
                         .fillMaxWidth()
                         .clipToBounds()
                 ) {
-                    val usableWidthPx = with(densityObj) {
-                        (maxWidth - (settings.horizontalMarginDp * 2).dp).roundToPx().coerceAtLeast(100)
+                    val horizontalMarginPx = with(densityObj) {
+                        settings.horizontalMarginDp.dp.roundToPx().coerceAtLeast(0)
                     }
-                    val usableHeightPx = with(densityObj) {
-                        (maxHeight - topPadDp - bottomPadDp).roundToPx().coerceAtLeast(100)
+                    val topPadPx = with(densityObj) {
+                        topPadDp.roundToPx().coerceAtLeast(0)
                     }
+                    val bottomPadPx = with(densityObj) {
+                        bottomPadDp.roundToPx().coerceAtLeast(0)
+                    }
+                    val usableWidthPx = (constraints.maxWidth - horizontalMarginPx * 2).coerceAtLeast(100)
+                    val usableHeightPx = (constraints.maxHeight - topPadPx - bottomPadPx).coerceAtLeast(100)
                     val paraGapPx = with(densityObj) {
                         settings.paragraphSpacingDp.dp.roundToPx().coerceAtLeast(0)
                     }
@@ -321,12 +328,18 @@ fun ReaderScreen(
                     LaunchedEffect(
                         uiState.chapters,
                         settings,
+                        bodyFirstLineStyle,
+                        bodyContinuationStyle,
+                        headingTextStyle,
+                        subheadingTextStyle,
                         usableWidthPx,
                         usableHeightPx,
-                        paraGapPx
+                        paraGapPx,
+                        headingBottomPadPx
                     ) {
                         if (uiState.chapters.isNotEmpty()) {
                             viewModel.onViewportAndStyleReady(
+                                settings = settings,
                                 textMeasurer = textMeasurer,
                                 bodyFirstLineStyle = bodyFirstLineStyle,
                                 bodyContinuationStyle = bodyContinuationStyle,
@@ -926,7 +939,8 @@ private fun ReflowablePagedViewport(
             uiState.highlights.filter { it.chapterIndex == page.chapterIndex }
         }
 
-        Column(
+        UnclippedPageColumn(
+            paragraphSpacingDp = uiState.settings.paragraphSpacingDp.dp,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
@@ -934,8 +948,7 @@ private fun ReflowablePagedViewport(
                     end = uiState.settings.horizontalMarginDp.dp,
                     top = topPadDp,
                     bottom = bottomPadDp
-                ),
-            verticalArrangement = Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp)
+                )
         ) {
             page.paragraphs.forEachIndexed { itemIdx, para ->
                 val nodeKey = "${pageIdx}_${itemIdx}"
@@ -968,6 +981,8 @@ private fun ReflowablePagedViewport(
                         Text(
                             text = para.text,
                             style = headingTextStyle.copy(textAlign = headingAlign),
+                            softWrap = true,
+                            overflow = TextOverflow.Visible,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
@@ -1029,6 +1044,8 @@ private fun ReflowablePagedViewport(
                         Text(
                             text = annotated,
                             style = paraStyle,
+                            softWrap = true,
+                            overflow = TextOverflow.Visible,
                             onTextLayout = { layoutResult ->
                                 textLayoutResult = layoutResult
                                 registerNode()
@@ -1041,6 +1058,43 @@ private fun ReflowablePagedViewport(
                                 }
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Custom vertical layout for a single page in [ReflowablePagedViewport] that measures every
+ * paragraph with unconstrained height (`Constraints(minWidth = maxWidth, maxWidth = maxWidth)`),
+ * matching [ReaderPaginator.paginateWithMeasurer] 1:1 so Compose never clips the last line of a
+ * paragraph due to cumulative subpixel height differences.
+ */
+@Composable
+private fun UnclippedPageColumn(
+    paragraphSpacingDp: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val density = LocalDensity.current
+    val gapPx = with(density) { paragraphSpacingDp.roundToPx().coerceAtLeast(0) }
+    Layout(
+        content = content,
+        modifier = modifier
+    ) { measurables, constraints ->
+        val childConstraints = Constraints(
+            minWidth = constraints.maxWidth,
+            maxWidth = constraints.maxWidth,
+            minHeight = 0,
+            maxHeight = Constraints.Infinity
+        )
+        val placeables = measurables.map { it.measure(childConstraints) }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            var y = 0
+            for (placeable in placeables) {
+                placeable.placeRelative(0, y)
+                if (placeable.height > 0) {
+                    y += placeable.height + gapPx
                 }
             }
         }
@@ -1116,7 +1170,8 @@ private fun ReflowableInfiniteScrollViewport(
                         chapterIndex = chapter.index,
                         paragraphIndex = 0,
                         text = chapter.title,
-                        isChapterTitle = true
+                        isChapterTitle = true,
+                        textAlignOverride = chapter.headingAlignOverride
                     )
                 )
                 val blocks = if (chapter.blocks.isNotEmpty()) {
@@ -1146,7 +1201,8 @@ private fun ReflowableInfiniteScrollViewport(
                             imageIntrinsicWidth = block.imageIntrinsicWidth,
                             imageIntrinsicHeight = block.imageIntrinsicHeight,
                             isChapterTitle = false,
-                            isSubheading = block.isSubheading
+                            isSubheading = block.isSubheading,
+                            textAlignOverride = block.textAlignOverride
                         )
                     )
                 }
@@ -1203,8 +1259,8 @@ private fun ReflowableInfiniteScrollViewport(
         contentPadding = PaddingValues(
             start = uiState.settings.horizontalMarginDp.dp,
             end = uiState.settings.horizontalMarginDp.dp,
-            top = (uiState.settings.topMarginDp + 8).dp,
-            bottom = (uiState.settings.bottomMarginDp + 16).dp
+            top = uiState.settings.topMarginDp.coerceIn(0, 64).dp,
+            bottom = uiState.settings.bottomMarginDp.coerceIn(0, 64).dp
         ),
         verticalArrangement = Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp),
         modifier = Modifier
@@ -1429,6 +1485,7 @@ private fun EpubEmbeddedImage(
 
     val safeAspect = aspectRatio.coerceIn(0.2f, 15.0f)
     val isWideDivider = safeAspect >= 2.0f || (intrinsicHeight in 1..220 && safeAspect >= 1.5f)
+    val isSmallOrnament = !isWideDivider && (intrinsicHeight in 1..160 && intrinsicWidth in 1..160)
     val isDarkTheme = (palette.background.red * 0.299f + palette.background.green * 0.587f + palette.background.blue * 0.114f) < 0.5f
     val loaded = bitmap
     val hasAlpha = loaded?.hasAlpha() ?: true
@@ -1446,10 +1503,14 @@ private fun EpubEmbeddedImage(
         contentAlignment = Alignment.Center
     ) {
         if (loaded != null) {
-            if (isWideDivider) {
+            if (isWideDivider || isSmallOrnament) {
                 val intrinsicWidthDp = if (intrinsicWidth > 0) with(density) { intrinsicWidth.toDp() } else 120.dp
-                val cardWidthDp = intrinsicWidthDp.coerceIn(80.dp, 200.dp)
-                val cardHeightDp = (cardWidthDp / safeAspect).coerceIn(24.dp, 48.dp)
+                val cardWidthDp = if (isSmallOrnament) {
+                    intrinsicWidthDp.coerceIn(24.dp, 96.dp)
+                } else {
+                    intrinsicWidthDp.coerceIn(80.dp, 200.dp)
+                }
+                val cardHeightDp = (cardWidthDp / safeAspect).coerceIn(24.dp, if (isSmallOrnament) 80.dp else 48.dp)
 
                 if (isDarkTheme && hasAlpha) {
                     Box(

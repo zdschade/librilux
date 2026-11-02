@@ -327,6 +327,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
      * active-chapter-first measurement followed by full-book measurement in the background.
      */
     fun onViewportAndStyleReady(
+        settings: ReaderSettings,
         textMeasurer: TextMeasurer,
         bodyFirstLineStyle: TextStyle,
         bodyContinuationStyle: TextStyle,
@@ -344,7 +345,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
         val layoutKey = PaginationLayoutKey.from(
             fileHash = book.fileHash,
-            settings = state.settings,
+            settings = settings,
             usableWidthPx = usableWidthPx,
             usableHeightPx = usableHeightPx
         )
@@ -366,6 +367,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 _uiState.update {
                     it.copy(
+                        settings = settings,
                         pages = exactCached,
                         currentPageIndex = targetPage,
                         currentParagraphIndex = targetP?.startParagraphIndex ?: it.currentParagraphIndex,
@@ -403,7 +405,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         usableHeightPx = usableHeightPx,
                         paraGapPx = paraGapPx,
                         headingBottomPadPx = headingBottomPadPx,
-                        breakParagraphsAcrossPages = state.settings.breakParagraphsAcrossPages,
+                        breakParagraphsAcrossPages = settings.breakParagraphsAcrossPages,
                         exactChapterIndices = activeWindow
                     )
                 }
@@ -421,6 +423,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 _uiState.update {
                     it.copy(
+                        settings = settings,
                         pages = quickPages,
                         currentPageIndex = quickTarget,
                         currentParagraphIndex = quickP?.startParagraphIndex ?: it.currentParagraphIndex,
@@ -443,7 +446,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     usableHeightPx = usableHeightPx,
                     paraGapPx = paraGapPx,
                     headingBottomPadPx = headingBottomPadPx,
-                    breakParagraphsAcrossPages = state.settings.breakParagraphsAcrossPages,
+                    breakParagraphsAcrossPages = settings.breakParagraphsAcrossPages,
                     exactChapterIndices = null
                 )
             }
@@ -466,6 +469,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             }
             _uiState.update {
                 it.copy(
+                    settings = settings,
                     pages = pages,
                     currentPageIndex = targetPage,
                     currentParagraphIndex = finalP?.startParagraphIndex ?: it.currentParagraphIndex,

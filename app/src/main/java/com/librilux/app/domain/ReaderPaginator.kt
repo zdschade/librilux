@@ -13,6 +13,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.em
 import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.domain.model.BookChapter
 import com.librilux.app.domain.model.BookItem
@@ -567,13 +569,16 @@ object ReaderPaginator {
                     (flags and RichTextStyles.STRIKETHROUGH) != 0 -> TextDecoration.LineThrough
                     else -> null
                 }
+                val isSuperOrSub = (flags and (RichTextStyles.SUPERSCRIPT or RichTextStyles.SUBSCRIPT)) != 0
+                val spanFontSize = if (isSuperOrSub) 0.65.em else TextUnit.Unspecified
                 val baseline = when {
-                    (flags and RichTextStyles.SUPERSCRIPT) != 0 -> BaselineShift.Superscript
-                    (flags and RichTextStyles.SUBSCRIPT) != 0 -> BaselineShift.Subscript
+                    (flags and RichTextStyles.SUPERSCRIPT) != 0 -> BaselineShift(0.32f)
+                    (flags and RichTextStyles.SUBSCRIPT) != 0 -> BaselineShift(-0.20f)
                     else -> null
                 }
                 addStyle(
                     style = SpanStyle(
+                        fontSize = spanFontSize,
                         fontWeight = if ((flags and RichTextStyles.BOLD) != 0) FontWeight.Bold else null,
                         fontStyle = if ((flags and RichTextStyles.ITALIC) != 0) FontStyle.Italic else null,
                         fontFamily = if ((flags and RichTextStyles.MONOSPACE) != 0) FontFamily.Monospace else null,

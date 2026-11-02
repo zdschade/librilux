@@ -100,6 +100,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.librilux.app.data.local.entity.HighlightEntity
 import com.librilux.app.data.storage.EpubImageCache
@@ -1940,14 +1941,18 @@ private fun rememberFormattedAndHighlightedParagraph(
                         else -> null
                     }
 
+                    val isSuperOrSub = (flags and (RichTextStyles.SUPERSCRIPT or RichTextStyles.SUBSCRIPT)) != 0
+                    val spanFontSize = if (isSuperOrSub) 0.65.em else TextUnit.Unspecified
+
                     val baseline = when {
-                        (flags and RichTextStyles.SUPERSCRIPT) != 0 -> BaselineShift.Superscript
-                        (flags and RichTextStyles.SUBSCRIPT) != 0 -> BaselineShift.Subscript
+                        (flags and RichTextStyles.SUPERSCRIPT) != 0 -> BaselineShift(0.32f)
+                        (flags and RichTextStyles.SUBSCRIPT) != 0 -> BaselineShift(-0.20f)
                         else -> null
                     }
 
                     addStyle(
                         style = SpanStyle(
+                            fontSize = spanFontSize,
                             fontWeight = weight,
                             fontStyle = style,
                             fontFamily = family,

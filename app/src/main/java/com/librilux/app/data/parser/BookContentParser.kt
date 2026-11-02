@@ -1067,6 +1067,13 @@ object BookContentParser {
         if (lowerStyleBody.contains("monospace") || lowerStyleBody.contains("courier")) {
             flags = flags or RichTextStyles.MONOSPACE
         }
+        if (lowerStyleBody.contains("vertical-align")) {
+            val afterValign = lowerStyleBody.substringAfter("vertical-align").substringBefore(';')
+            when {
+                afterValign.contains("super") -> flags = flags or RichTextStyles.SUPERSCRIPT
+                afterValign.contains("sub") -> flags = flags or RichTextStyles.SUBSCRIPT
+            }
+        }
         if (lowerStyleBody.contains("text-align")) {
             val afterAlign = lowerStyleBody.substringAfter("text-align").substringBefore(';')
             when {

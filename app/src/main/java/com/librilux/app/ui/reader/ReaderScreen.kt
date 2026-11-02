@@ -41,6 +41,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -262,7 +263,8 @@ fun ReaderScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         }
-        BoxWithConstraints(
+        val footerHeightDp = 30.dp
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.background)
@@ -272,20 +274,7 @@ fun ReaderScreen(
             val textMeasurer = rememberTextMeasurer(cacheSize = 64)
 
             val topPadDp = settings.topMarginDp.coerceIn(0, 64).dp
-            val bottomFooterPadDp = (settings.bottomMarginDp.coerceIn(0, 64) + 38).dp
-
-            val usableWidthPx = with(densityObj) {
-                (maxWidth - (settings.horizontalMarginDp * 2).dp).roundToPx().coerceAtLeast(100)
-            }
-            val usableHeightPx = with(densityObj) {
-                (maxHeight - topPadDp - bottomFooterPadDp).roundToPx().coerceAtLeast(100)
-            }
-            val paraGapPx = with(densityObj) {
-                settings.paragraphSpacingDp.dp.roundToPx().coerceAtLeast(0)
-            }
-            val headingBottomPadPx = with(densityObj) {
-                6.dp.roundToPx()
-            }
+            val bottomPadDp = settings.bottomMarginDp.coerceIn(0, 64).dp
 
             val bodyLineHeightSp = remember(settings.fontSizeSp, settings.lineHeightMultiplier) {
                 (settings.fontSizeSp * settings.lineHeightMultiplier).sp
@@ -306,177 +295,205 @@ fun ReaderScreen(
             val headingTextStyle = rememberReaderHeadingTextStyle(settings, palette.ink)
             val subheadingTextStyle = rememberReaderSubheadingTextStyle(settings, palette.ink)
 
-            LaunchedEffect(
-                uiState.chapters,
-                settings,
-                usableWidthPx,
-                usableHeightPx,
-                paraGapPx
+            Column(
+                modifier = Modifier.fillMaxSize()
             ) {
-                if (uiState.chapters.isNotEmpty()) {
-                    viewModel.onViewportAndStyleReady(
-                        textMeasurer = textMeasurer,
-                        bodyFirstLineStyle = bodyFirstLineStyle,
-                        bodyContinuationStyle = bodyContinuationStyle,
-                        headingStyle = headingTextStyle,
-                        subheadingStyle = subheadingTextStyle,
-                        usableWidthPx = usableWidthPx,
-                        usableHeightPx = usableHeightPx,
-                        paraGapPx = paraGapPx,
-                        headingBottomPadPx = headingBottomPadPx
-                    )
-                }
-            }
-
-            // 1. Main Reading Viewport
-            when {
-                book == null || uiState.isLoading || (book.format != BookFormat.PDF && uiState.pages.isEmpty() && uiState.errorMessage == null) -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(color = palette.accent)
-                            Text(
-                                text = if (book != null) "Opening ${book.title}..." else "Loading book...",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.mutedInk
-                            )
-                        }
-                    }
-                }
-
-                uiState.errorMessage != null -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(palette.chromeBg, RoundedCornerShape(2.dp))
-                                .border(1.dp, palette.chromeBorder, RoundedCornerShape(2.dp))
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = if (uiState.isDrmProtected) "DRM Protected Book" else "Cannot Open Book",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = palette.ink
-                            )
-                            Text(
-                                text = uiState.errorMessage,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = palette.mutedInk
-                            )
-                            IndustrialButton(
-                                text = "← Back to Library",
-                                onClick = handleBack,
-                                isPrimary = true
-                            )
-                        }
-                    }
-                }
-
-                book.format == BookFormat.PDF -> {
-                    PdfReaderView(
-                        fileUri = book.fileUri,
-                        scrollMode = settings.scrollMode,
-                        currentPageIndex = uiState.currentPageIndex,
-                        invertColors = isDarkReader && settings.pdfInvertInDarkMode,
-                        backgroundColor = palette.background,
-                        accentColor = palette.accent,
-                        onPageChanged = viewModel::onPdfPageChanged,
-                        onToggleHud = { showHud = !showHud },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                settings.scrollMode == ReaderScrollMode.PAGED -> {
-                    ReflowablePagedViewport(
-                        uiState = uiState,
-                        epubUriString = book.fileUri,
-                        viewportHeightDp = maxHeight,
-                        topPadDp = topPadDp,
-                        bottomFooterPadDp = bottomFooterPadDp,
-                        bodyFirstLineStyle = bodyFirstLineStyle,
-                        bodyContinuationStyle = bodyContinuationStyle,
-                        headingTextStyle = headingTextStyle,
-                        subheadingTextStyle = subheadingTextStyle,
-                        palette = palette,
-                        onPageChanged = viewModel::onPageChanged,
-                        onToggleHud = { showHud = !showHud },
-                        onSelectTextForHighlight = { selection -> pendingHighlightSelection = selection },
-                        onTapExistingHighlight = { hl -> activeManagedHighlight = hl }
-                    )
-                }
-
-                else -> {
-                    ReflowableInfiniteScrollViewport(
-                        uiState = uiState,
-                        epubUriString = book.fileUri,
-                        viewportHeightDp = maxHeight,
-                        bodyFirstLineStyle = bodyFirstLineStyle,
-                        headingTextStyle = headingTextStyle,
-                        subheadingTextStyle = subheadingTextStyle,
-                        palette = palette,
-                        onPositionChanged = viewModel::onInfiniteScrollPositionChanged,
-                        onToggleHud = { showHud = !showHud },
-                        onSelectTextForHighlight = { selection -> pendingHighlightSelection = selection },
-                        onTapExistingHighlight = { hl -> activeManagedHighlight = hl },
-                        onOpenNextBook = onOpenNextBookInSeries,
-                        onDismissSeriesPrompt = viewModel::dismissSeriesCompletionPrompt
-                    )
-                }
-            }
-
-            // 2. Always-visible subtle footer status strip when HUD is hidden
-            if (book != null && !showHud && !uiState.isLoading && uiState.errorMessage == null) {
-                Column(
+                // 1. Main Reading Viewport Area (sits cleanly above the 30dp footer bar)
+                BoxWithConstraints(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        .weight(1f)
                         .fillMaxWidth()
-                        .background(palette.background.copy(alpha = 0.98f))
                 ) {
-                    Row(
+                    val usableWidthPx = with(densityObj) {
+                        (maxWidth - (settings.horizontalMarginDp * 2).dp).roundToPx().coerceAtLeast(100)
+                    }
+                    val usableHeightPx = with(densityObj) {
+                        (maxHeight - topPadDp - bottomPadDp - 14.dp).roundToPx().coerceAtLeast(100)
+                    }
+                    val paraGapPx = with(densityObj) {
+                        settings.paragraphSpacingDp.dp.roundToPx().coerceAtLeast(0)
+                    }
+                    val headingBottomPadPx = with(densityObj) {
+                        6.dp.roundToPx()
+                    }
+
+                    LaunchedEffect(
+                        uiState.chapters,
+                        settings,
+                        usableWidthPx,
+                        usableHeightPx,
+                        paraGapPx
+                    ) {
+                        if (uiState.chapters.isNotEmpty()) {
+                            viewModel.onViewportAndStyleReady(
+                                textMeasurer = textMeasurer,
+                                bodyFirstLineStyle = bodyFirstLineStyle,
+                                bodyContinuationStyle = bodyContinuationStyle,
+                                headingStyle = headingTextStyle,
+                                subheadingStyle = subheadingTextStyle,
+                                usableWidthPx = usableWidthPx,
+                                usableHeightPx = usableHeightPx,
+                                paraGapPx = paraGapPx,
+                                headingBottomPadPx = headingBottomPadPx
+                            )
+                        }
+                    }
+
+                    // 1. Main Reading Viewport
+                    when {
+                        book == null || uiState.isLoading || (book.format != BookFormat.PDF && uiState.pages.isEmpty() && uiState.errorMessage == null) -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(color = palette.accent)
+                                    Text(
+                                        text = if (book != null) "Opening ${book.title}..." else "Loading book...",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.mutedInk
+                                    )
+                                }
+                            }
+                        }
+
+                        uiState.errorMessage != null -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(palette.chromeBg, RoundedCornerShape(2.dp))
+                                        .border(1.dp, palette.chromeBorder, RoundedCornerShape(2.dp))
+                                        .padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text(
+                                        text = if (uiState.isDrmProtected) "DRM Protected Book" else "Cannot Open Book",
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = palette.ink
+                                    )
+                                    Text(
+                                        text = uiState.errorMessage,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = palette.mutedInk
+                                    )
+                                    IndustrialButton(
+                                        text = "← Back to Library",
+                                        onClick = handleBack,
+                                        isPrimary = true
+                                    )
+                                }
+                            }
+                        }
+
+                        book.format == BookFormat.PDF -> {
+                            PdfReaderView(
+                                fileUri = book.fileUri,
+                                scrollMode = settings.scrollMode,
+                                currentPageIndex = uiState.currentPageIndex,
+                                invertColors = isDarkReader && settings.pdfInvertInDarkMode,
+                                backgroundColor = palette.background,
+                                accentColor = palette.accent,
+                                onPageChanged = viewModel::onPdfPageChanged,
+                                onToggleHud = { showHud = !showHud },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        settings.scrollMode == ReaderScrollMode.PAGED -> {
+                            ReflowablePagedViewport(
+                                uiState = uiState,
+                                epubUriString = book.fileUri,
+                                viewportHeightDp = maxHeight,
+                                topPadDp = topPadDp,
+                                bottomPadDp = bottomPadDp,
+                                bodyFirstLineStyle = bodyFirstLineStyle,
+                                bodyContinuationStyle = bodyContinuationStyle,
+                                headingTextStyle = headingTextStyle,
+                                subheadingTextStyle = subheadingTextStyle,
+                                palette = palette,
+                                onPageChanged = viewModel::onPageChanged,
+                                onToggleHud = { showHud = !showHud },
+                                onSelectTextForHighlight = { selection -> pendingHighlightSelection = selection },
+                                onTapExistingHighlight = { hl -> activeManagedHighlight = hl }
+                            )
+                        }
+
+                        else -> {
+                            ReflowableInfiniteScrollViewport(
+                                uiState = uiState,
+                                epubUriString = book.fileUri,
+                                viewportHeightDp = maxHeight,
+                                bodyFirstLineStyle = bodyFirstLineStyle,
+                                bodyContinuationStyle = bodyContinuationStyle,
+                                headingTextStyle = headingTextStyle,
+                                subheadingTextStyle = subheadingTextStyle,
+                                palette = palette,
+                                onPositionChanged = viewModel::onInfiniteScrollPositionChanged,
+                                onToggleHud = { showHud = !showHud },
+                                onSelectTextForHighlight = { selection -> pendingHighlightSelection = selection },
+                                onTapExistingHighlight = { hl -> activeManagedHighlight = hl },
+                                onOpenNextBook = onOpenNextBookInSeries,
+                                onDismissSeriesPrompt = viewModel::dismissSeriesCompletionPrompt
+                            )
+                        }
+                    }
+                }
+
+                // 2. Subtle footer status strip (always below reading viewport, never overlaps with text!)
+                if (book != null && !showHud && !uiState.isLoading && uiState.errorMessage == null) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = settings.horizontalMarginDp.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(footerHeightDp)
+                            .background(palette.background)
                     ) {
-                        Text(
-                            text = uiState.currentChapterTitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        val pageLabel = if (book.format == BookFormat.PDF) {
-                            "${uiState.currentPageIndex + 1}/${uiState.pdfPageCount} • ${uiState.progressPercent.roundToInt()}%"
-                        } else if (settings.scrollMode == ReaderScrollMode.PAGED && uiState.pages.isNotEmpty()) {
-                            "${uiState.currentPageIndex + 1}/${uiState.pages.size} • ${uiState.progressPercent.roundToInt()}%"
-                        } else {
-                            "${uiState.progressPercent.roundToInt()}%"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(horizontal = settings.horizontalMarginDp.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = uiState.currentChapterTitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            val pageLabel = if (book.format == BookFormat.PDF) {
+                                "${uiState.currentPageIndex + 1}/${uiState.pdfPageCount} • ${uiState.progressPercent.roundToInt()}%"
+                            } else if (settings.scrollMode == ReaderScrollMode.PAGED && uiState.pages.isNotEmpty()) {
+                                "${uiState.currentPageIndex + 1}/${uiState.pages.size} • ${uiState.progressPercent.roundToInt()}%"
+                            } else {
+                                "${uiState.progressPercent.roundToInt()}%"
+                            }
+                            Text(
+                                text = pageLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.mutedInk
+                            )
                         }
-                        Text(
-                            text = pageLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.mutedInk
+                        IndustrialProgressBar(
+                            progressPercent = uiState.progressPercent,
+                            height = 2.dp,
+                            barColor = palette.mutedInk,
+                            trackColor = palette.chromeBorder.copy(alpha = 0.5f)
                         )
                     }
-                    IndustrialProgressBar(
-                        progressPercent = uiState.progressPercent,
-                        height = 2.dp,
-                        barColor = palette.mutedInk,
-                        trackColor = palette.chromeBorder.copy(alpha = 0.5f)
-                    )
+                } else {
+                    Spacer(modifier = Modifier.height(footerHeightDp))
                 }
             }
 
@@ -686,7 +703,7 @@ private fun ReflowablePagedViewport(
     epubUriString: String,
     viewportHeightDp: Dp,
     topPadDp: Dp,
-    bottomFooterPadDp: Dp,
+    bottomPadDp: Dp,
     bodyFirstLineStyle: TextStyle,
     bodyContinuationStyle: TextStyle,
     headingTextStyle: TextStyle,
@@ -915,8 +932,9 @@ private fun ReflowablePagedViewport(
                     start = uiState.settings.horizontalMarginDp.dp,
                     end = uiState.settings.horizontalMarginDp.dp,
                     top = topPadDp,
-                    bottom = bottomFooterPadDp
-                ),
+                    bottom = bottomPadDp
+                )
+                .clipToBounds(),
             verticalArrangement = Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp)
         ) {
             page.paragraphs.forEachIndexed { itemIdx, para ->
@@ -957,31 +975,15 @@ private fun ReflowablePagedViewport(
                     }
 
                     else -> {
-                        val baseParaStyle = when {
-                            para.isSubheading -> subheadingTextStyle
-                            para.isContinuationFromPreviousPage -> bodyContinuationStyle
-                            else -> bodyFirstLineStyle
-                        }
-                        val isAsterism = para.isAsterism
-                        val paraStyle = when {
-                            para.isSubheading -> {
-                                val subAlign = when (para.textAlignOverride) {
-                                    "LEFT" -> TextAlign.Start
-                                    "RIGHT" -> TextAlign.End
-                                    else -> TextAlign.Center
-                                }
-                                baseParaStyle.copy(textAlign = subAlign)
-                            }
-                            isAsterism || para.textAlignOverride == "CENTER" -> baseParaStyle.copy(
-                                textAlign = TextAlign.Center,
-                                textIndent = TextIndent.None
-                            )
-                            para.textAlignOverride == "RIGHT" -> baseParaStyle.copy(
-                                textAlign = TextAlign.End,
-                                textIndent = TextIndent.None
-                            )
-                            else -> baseParaStyle
-                        }
+                        val paraStyle = ReaderPaginator.resolveParagraphStyle(
+                            isSubheading = para.isSubheading,
+                            isContinuation = para.isContinuationFromPreviousPage,
+                            isAsterism = para.isAsterism,
+                            textAlignOverride = para.textAlignOverride,
+                            bodyFirstLineStyle = bodyFirstLineStyle,
+                            bodyContinuationStyle = bodyContinuationStyle,
+                            subheadingStyle = subheadingTextStyle
+                        )
 
                         // Compute local live selection range within this PageParagraph
                         val localLiveStart: Int
@@ -1095,6 +1097,7 @@ private fun ReflowableInfiniteScrollViewport(
     epubUriString: String,
     viewportHeightDp: Dp,
     bodyFirstLineStyle: TextStyle,
+    bodyContinuationStyle: TextStyle,
     headingTextStyle: TextStyle,
     subheadingTextStyle: TextStyle,
     palette: ReaderSurfacePalette,
@@ -1201,7 +1204,7 @@ private fun ReflowableInfiniteScrollViewport(
             start = uiState.settings.horizontalMarginDp.dp,
             end = uiState.settings.horizontalMarginDp.dp,
             top = (uiState.settings.topMarginDp + 8).dp,
-            bottom = (uiState.settings.bottomMarginDp + 48).dp
+            bottom = (uiState.settings.bottomMarginDp + 16).dp
         ),
         verticalArrangement = Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp),
         modifier = Modifier
@@ -1253,27 +1256,15 @@ private fun ReflowableInfiniteScrollViewport(
                     val chapterHighlights = remember(uiState.highlights, para.chapterIndex) {
                         uiState.highlights.filter { it.chapterIndex == para.chapterIndex }
                     }
-                    val baseStyle = if (para.isSubheading) subheadingTextStyle else bodyFirstLineStyle
-                    val isAsterism = para.isAsterism
-                    val effectiveStyle = when {
-                        para.isSubheading -> {
-                            val subAlign = when (para.textAlignOverride) {
-                                "LEFT" -> TextAlign.Start
-                                "RIGHT" -> TextAlign.End
-                                else -> TextAlign.Center
-                            }
-                            baseStyle.copy(textAlign = subAlign)
-                        }
-                        isAsterism || para.textAlignOverride == "CENTER" -> baseStyle.copy(
-                            textAlign = TextAlign.Center,
-                            textIndent = TextIndent.None
-                        )
-                        para.textAlignOverride == "RIGHT" -> baseStyle.copy(
-                            textAlign = TextAlign.End,
-                            textIndent = TextIndent.None
-                        )
-                        else -> baseStyle
-                    }
+                    val effectiveStyle = ReaderPaginator.resolveParagraphStyle(
+                        isSubheading = para.isSubheading,
+                        isContinuation = false,
+                        isAsterism = para.isAsterism,
+                        textAlignOverride = para.textAlignOverride,
+                        bodyFirstLineStyle = bodyFirstLineStyle,
+                        bodyContinuationStyle = bodyContinuationStyle,
+                        subheadingStyle = subheadingTextStyle
+                    )
                     InfiniteScrollInteractiveParagraph(
                         para = para,
                         chapters = uiState.chapters,

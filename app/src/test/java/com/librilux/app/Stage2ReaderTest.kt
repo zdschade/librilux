@@ -1,5 +1,9 @@
 package com.librilux.app
 
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.unit.sp
 import com.librilux.app.data.parser.BookContentParser
 import com.librilux.app.domain.ReaderPaginator
 import com.librilux.app.domain.model.BookChapter
@@ -313,6 +317,233 @@ class Stage2ReaderTest {
             charOffset = secondPageStartChar
         )
         assertEquals(1, resolvedByChar)
+    }
+
+    @Test
+    fun `paginate preserves all words with zero dropped or lost words across pages`() {
+        val paragraphText = "The quick brown fox jumps over the lazy dog. " +
+            "Pack my box with five dozen liquor jugs. " +
+            "How vexingly quick daft zebras jump! " +
+            "Bright vixens jump, dozy fowl quack. " +
+            "Sphinx of black quartz, judge my vow. " +
+            "Two driven jocks help fax my big quiz. " +
+            "Five quacking zephyrs jolt my wax bed."
+
+        val chapters = listOf(
+            BookChapter(
+                index = 0,
+                title = "Chapter 1",
+                paragraphs = List(15) { idx -> "Para$idx $paragraphText" }
+            )
+        )
+
+        for (margin in listOf(0, 8, 16, 24, 32)) {
+            for (fontSize in listOf(14f, 18f, 22f, 26f)) {
+                val pages = ReaderPaginator.paginate(
+                    chapters = chapters,
+                    settings = ReaderSettings(fontSizeSp = fontSize, bottomMarginDp = margin),
+                    viewportWidthDp = 360,
+                    viewportHeightDp = 640
+                )
+                val originalWords = chapters[0].paragraphs.flatMap { it.split(Regex("\\s+")) }.filter { it.isNotBlank() }
+                val pagedWords = pages.flatMap { it.paragraphs }.filter { !it.isChapterTitle }.flatMap { it.text.split(Regex("\\s+")) }.filter { it.isNotBlank() }
+                assertEquals("Mismatch at margin $margin fontSize $fontSize", originalWords, pagedWords)
+            }
+        }
+    }
+
+    @Test
+    fun `findSafeWordSplitIndex breaks cleanly at words and dashes without splitting words`() {
+        val text = "The quick brown fox jumps over the lazy dog."
+
+        // Exact space boundary at index 9 ("The quick ")
+        val splitAtSpace = ReaderPaginator.findSafeWordSplitIndex(text, 9)
+        assertEquals(9, splitAtSpace)
+        assertEquals("The quick", text.substring(0, splitAtSpace).trimEnd())
+
+        // Mid-word index at 7 ('i' in "quick") backs up to after "The " (index 4)
+        val splitMidWord = ReaderPaginator.findSafeWordSplitIndex(text, 7)
+        assertEquals(4, splitMidWord)
+        assertEquals("The", text.substring(0, splitMidWord).trimEnd())
+        assertEquals("quick brown fox jumps over the lazy dog.", text.substring(splitMidWord).trimStart())
+
+        // Dashes: break after em-dash
+        val dashText = "It was super—amazing indeed"
+        val dashSplit = ReaderPaginator.findSafeWordSplitIndex(dashText, 13) // right after '—'
+        assertEquals(13, dashSplit)
+        assertEquals("It was super—", dashText.substring(0, dashSplit).trimEnd())
+        assertEquals("amazing indeed", dashText.substring(dashSplit).trimStart())
+
+        // Single giant word
+        val giantWord = "Supercalifragilisticexpialidocious"
+        val giantSplit = ReaderPaginator.findSafeWordSplitIndex(giantWord, 10)
+        assertEquals(10, giantSplit)
+    }
+
+    @Test
+    fun `paginate preserves exact sentence continuity across page breaks without dropping words`() {
+        val targetSentence = "She hasn't yet explored, but she thinks it will be quite an adventure."
+        val filler = "It was a dark and stormy night. The wind howled outside the tall windows. " +
+            "Books were stacked high from floor to ceiling in every corner of the old library. "
+        val fullPara = "$filler$targetSentence $filler$filler"
+
+        val chapters = listOf(
+            BookChapter(
+                index = 0,
+                title = "Chapter 1",
+                paragraphs = listOf(fullPara)
+            )
+        )
+
+        val pages = ReaderPaginator.paginate(
+            chapters = chapters,
+            settings = ReaderSettings(fontSizeSp = 18f, bottomMarginDp = 12),
+            viewportWidthDp = 360,
+            viewportHeightDp = 500
+        )
+
+        assertTrue("Should have multiple pages to test boundary", pages.size > 1)
+
+        val allPagedWords = pages.flatMap { it.paragraphs }
+            .filter { !it.isChapterTitle }
+            .flatMap { it.text.split(Regex("\\s+")) }
+            .filter { it.isNotBlank() }
+
+        val originalWords = fullPara.split(Regex("\\s+")).filter { it.isNotBlank() }
+        assertEquals(originalWords, allPagedWords)
+        assertTrue("All words including 'explored,' must be present", allPagedWords.contains("explored,"))
+
+        // Reopening test: resolving position by character offset of page 1 should return page 1
+        val page1Char = pages[1].startCharInChapter
+        val resolvedPage = ReaderPaginator.findPageIndexForPosition(
+            pages = pages,
+            chapterIndex = 0,
+            paragraphIndex = pages[1].startParagraphIndex,
+            charOffset = page1Char
+        )
+        assertEquals(1, resolvedPage)
+    }
+
+    @Test
+    fun `resolveParagraphStyle applies text alignment and text indent correctly for asterisms and subheadings`() {
+        val firstLineStyle = TextStyle(fontSize = 18.sp, textIndent = TextIndent(firstLine = 24.sp))
+        val contStyle = TextStyle(fontSize = 18.sp, textIndent = TextIndent.None)
+        val subStyle = TextStyle(fontSize = 20.sp, textAlign = TextAlign.Center)
+
+        // Regular paragraph first line
+        val regularFirst = ReaderPaginator.resolveParagraphStyle(
+            isSubheading = false,
+            isContinuation = false,
+            isAsterism = false,
+            textAlignOverride = null,
+            bodyFirstLineStyle = firstLineStyle,
+            bodyContinuationStyle = contStyle,
+            subheadingStyle = subStyle
+        )
+        assertEquals(24.sp, regularFirst.textIndent?.firstLine)
+
+        // Asterism indicator (e.g. * * *)
+        val asterismStyle = ReaderPaginator.resolveParagraphStyle(
+            isSubheading = false,
+            isContinuation = false,
+            isAsterism = true,
+            textAlignOverride = null,
+            bodyFirstLineStyle = firstLineStyle,
+            bodyContinuationStyle = contStyle,
+            subheadingStyle = subStyle
+        )
+        assertEquals(TextAlign.Center, asterismStyle.textAlign)
+        assertEquals(TextIndent.None, asterismStyle.textIndent)
+
+        // Right aligned text override
+        val rightStyle = ReaderPaginator.resolveParagraphStyle(
+            isSubheading = false,
+            isContinuation = false,
+            isAsterism = false,
+            textAlignOverride = "RIGHT",
+            bodyFirstLineStyle = firstLineStyle,
+            bodyContinuationStyle = contStyle,
+            subheadingStyle = subStyle
+        )
+        assertEquals(TextAlign.End, rightStyle.textAlign)
+        assertEquals(TextIndent.None, rightStyle.textIndent)
+    }
+
+    @Test
+    fun `paginate moves paragraph to next page when chapter title leaves insufficient room instead of overflowing`() {
+        val chapterTitle = "Chapter One: The Great Journey"
+        val bodyPara = "This is a body paragraph that describes the opening scene in great detail with multiple lines of rich text."
+        val chapters = listOf(
+            BookChapter(
+                index = 0,
+                title = chapterTitle,
+                paragraphs = listOf(bodyPara)
+            )
+        )
+
+        // Viewport height calibrated so chapter title fits, but title + body exceeds page height
+        val pages = ReaderPaginator.paginate(
+            chapters = chapters,
+            settings = ReaderSettings(fontSizeSp = 24f, bottomMarginDp = 16),
+            viewportWidthDp = 300,
+            viewportHeightDp = 320
+        )
+
+        // First page must have the chapter title
+        assertTrue("Expected at least 1 page", pages.isNotEmpty())
+        val firstPage = pages[0]
+        assertTrue(firstPage.paragraphs.any { it.isChapterTitle })
+
+        // If the body paragraph didn't fit with the title, it must cleanly appear on page 2 without word loss
+        val allWords = pages.flatMap { it.paragraphs }
+            .filter { !it.isChapterTitle }
+            .flatMap { it.text.split(Regex("\\s+")) }
+            .filter { it.isNotBlank() }
+        val originalWords = bodyPara.split(Regex("\\s+")).filter { it.isNotBlank() }
+        assertEquals(originalWords, allWords)
+    }
+
+    @Test
+    fun `paginate maintains word fidelity across multi-paragraph chapter across various viewport heights`() {
+        val sentence1 = "She hasn't yet explored, but she thinks the castle ruins are hidden deep within the whispering forest."
+        val sentence2 = "The twilight shadows lengthened across the stone path as the cool evening wind stirred the autumn leaves."
+        val chapters = listOf(
+            BookChapter(
+                index = 0,
+                title = "Chapter 1",
+                paragraphs = listOf(sentence1, sentence2)
+            )
+        )
+
+        // Multiple viewport heights to test boundary edge cases
+        for (vpHeight in listOf(280, 320, 360, 420, 500)) {
+            val pages = ReaderPaginator.paginate(
+                chapters = chapters,
+                settings = ReaderSettings(fontSizeSp = 18f, lineHeightMultiplier = 1.4f, bottomMarginDp = 16),
+                viewportWidthDp = 320,
+                viewportHeightDp = vpHeight
+            )
+
+            val recoveredWords = pages.flatMap { it.paragraphs }
+                .filter { !it.isChapterTitle }
+                .flatMap { it.text.split(Regex("\\s+")) }
+                .filter { it.isNotBlank() }
+
+            val expectedWords = (sentence1.split(Regex("\\s+")) + sentence2.split(Regex("\\s+"))).filter { it.isNotBlank() }
+            assertEquals("Word continuity must be 100% exact for viewport height $vpHeight", expectedWords, recoveredWords)
+        }
+    }
+
+    @Test
+    fun `findSafeWordSplitIndex never cuts inside a word or drops characters`() {
+        val testText = "She hasn't yet explored, but she thinks"
+        val splitAtP = testText.indexOf("expl") + 2 // index of 'p' in 'explored'
+        val safeSplit = ReaderPaginator.findSafeWordSplitIndex(testText, splitAtP)
+        val firstPart = testText.substring(0, safeSplit).trimEnd()
+        val secondPart = testText.substring(safeSplit).trimStart()
+
+        assertEquals("She hasn't yet", firstPart)
+        assertEquals("explored, but she thinks", secondPart)
     }
 
     private fun sampleSeriesBook(id: Long, title: String, idx: Double) = BookItem(

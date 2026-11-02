@@ -189,7 +189,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 ReaderPaginator.findPageIndexForPosition(
                     pages = initialPages,
                     chapterIndex = validChapter,
-                    paragraphIndex = validOffset
+                    paragraphIndex = validOffset,
+                    charOffset = validOffset
                 )
             } else {
                 0

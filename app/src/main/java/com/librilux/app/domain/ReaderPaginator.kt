@@ -8,6 +8,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Constraints
 import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.domain.model.BookChapter
@@ -22,6 +24,7 @@ import com.librilux.app.domain.model.isAsterismIndicator
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Represents a paragraph (or sliced paragraph continuation, or embedded image) rendered on a page,
@@ -164,7 +167,6 @@ object ReaderPaginator {
                     val remainingPx = usableHeightPx - usedHeightPx - gapBefore
 
                     if (currentPageParas.isNotEmpty() &&
-                        !currentPageParas.all { it.isChapterTitle } &&
                         remainingPx < naturalImgHeightPx
                     ) {
                         flushPage(filledScreen = false)
@@ -206,11 +208,16 @@ object ReaderPaginator {
                 while (remainingText.isNotEmpty()) {
                     val isContinuation = sliceOffsetInPara > 0
                     val isAsterism = isAsterismIndicator(fullText)
-                    val activeStyle = when {
-                        block.isSubheading -> subheadingStyle
-                        isContinuation || isAsterism -> bodyContinuationStyle
-                        else -> bodyFirstLineStyle
-                    }
+                    val effectiveTextAlign = block.textAlignOverride ?: if (isAsterism) "CENTER" else null
+                    val activeStyle = resolveParagraphStyle(
+                        isSubheading = block.isSubheading,
+                        isContinuation = isContinuation,
+                        isAsterism = isAsterism,
+                        textAlignOverride = block.textAlignOverride,
+                        bodyFirstLineStyle = bodyFirstLineStyle,
+                        bodyContinuationStyle = bodyContinuationStyle,
+                        subheadingStyle = subheadingStyle
+                    )
 
                     val measuredAnnotated = buildMeasuredAnnotatedString(remainingText, remainingSpans)
                     val layout = textMeasurer.measure(
@@ -221,14 +228,17 @@ object ReaderPaginator {
 
                     val gapBefore = if (currentPageParas.isEmpty()) 0 else paraGapPx
                     val remainingPx = usableHeightPx - usedHeightPx - gapBefore
-                    val lastLineBottom = if (layout.lineCount > 0) {
-                        layout.getLineBottom(layout.lineCount - 1)
+                    val safeClearancePx = (bodyFirstLineStyle.fontSize.value * 0.9f).roundToInt().coerceIn(18, 36)
+
+                    // Paragraph fits completely if its rendered height fits with safe clearance
+                    // (or strictly within remainingPx on an empty page)
+                    val fitsWhole = if (currentPageParas.isEmpty()) {
+                        layout.size.height <= remainingPx
                     } else {
-                        layout.size.height.toFloat()
+                        layout.size.height + safeClearancePx <= remainingPx
                     }
 
-                    if (layout.size.height <= remainingPx || lastLineBottom <= remainingPx.toFloat()) {
-                        // Entire remaining paragraph fits on the current page
+                    if (fitsWhole) {
                         val startInChap = blockBaseCharInChapter + sliceOffsetInPara
                         currentPageParas.add(
                             PageParagraph(
@@ -240,7 +250,7 @@ object ReaderPaginator {
                                 charStartInChapter = startInChap,
                                 charEndInChapter = startInChap + remainingText.length,
                                 isSubheading = block.isSubheading,
-                                textAlignOverride = block.textAlignOverride ?: if (isAsterism) "CENTER" else null,
+                                textAlignOverride = effectiveTextAlign,
                                 isContinuationFromPreviousPage = isContinuation,
                                 continuesOnNextPage = false
                             )
@@ -249,108 +259,139 @@ object ReaderPaginator {
                         break
                     }
 
-                    // Find the last line that fits in `remainingPx`
+                    // Paragraph does not fit completely in remainingPx.
+                    // Find the last line that fits within remainingPx with safe line clearance
                     var lastFitLine = -1
                     for (lineIdx in 0 until layout.lineCount) {
-                        if (layout.getLineBottom(lineIdx) <= remainingPx.toFloat()) {
+                        if (layout.getLineBottom(lineIdx) + safeClearancePx <= remainingPx.toFloat()) {
                             lastFitLine = lineIdx
                         } else {
                             break
                         }
                     }
+                    val fittingLines = lastFitLine + 1
 
-                    if (breakParagraphsAcrossPages &&
-                        lastFitLine >= 0 &&
-                        !block.isSubheading &&
-                        lastFitLine < layout.lineCount - 1
-                    ) {
-                        val splitCharIdx = layout.getLineEnd(lastFitLine, visibleEnd = false)
+                    val canSplitParagraph = breakParagraphsAcrossPages && !block.isSubheading
+                    val isPagePopulated = currentPageParas.isNotEmpty()
+
+                    // Standard e-reader orphan rule: if the page is already populated with previous content,
+                    // never orphan a single line at the bottom! Require at least 2 lines to fit with clearance;
+                    // otherwise, cleanly move the entire paragraph to start at the top of the next page.
+                    if (isPagePopulated && (!canSplitParagraph || fittingLines < 2)) {
+                        flushPage(filledScreen = true)
+                        continue
+                    }
+
+                    // Try candidate lines from lastFitLine down to minCandidate to find a slice that verified fits
+                    // within remainingPx with safeClearancePx and breaks at a clean word boundary.
+                    val minCandidate = if (isPagePopulated) 1 else 0
+                    var candidateLine = if (lastFitLine >= 0) {
+                        min(lastFitLine, layout.lineCount - 1)
+                    } else {
+                        0
+                    }
+                    var sliceSuccess = false
+
+                    while (candidateLine >= minCandidate) {
+                        val rawSplitIdx = layout.getLineEnd(candidateLine, visibleEnd = false)
                             .coerceIn(1, remainingText.length)
-                        val firstPartTrimmed = remainingText.substring(0, splitCharIdx).trimEnd()
+                        val safeSplitIdx = findSafeWordSplitIndex(remainingText, rawSplitIdx)
 
-                        if (firstPartTrimmed.isNotEmpty() && splitCharIdx < remainingText.length) {
-                            val firstSpans = sliceSpans(remainingSpans, 0, firstPartTrimmed.length)
+                        if (safeSplitIdx > 0) {
+                            val firstPartTrimmed = remainingText.substring(0, safeSplitIdx).trimEnd()
+                            if (firstPartTrimmed.isNotEmpty()) {
+                                val firstSpans = sliceSpans(remainingSpans, 0, firstPartTrimmed.length)
+                                val testAnnotated = buildMeasuredAnnotatedString(firstPartTrimmed, firstSpans)
+                                val sliceLayout = textMeasurer.measure(
+                                    text = testAnnotated,
+                                    style = activeStyle,
+                                    constraints = widthConstraints
+                                )
+
+                                val fits = (sliceLayout.size.height + safeClearancePx <= remainingPx) ||
+                                    (!isPagePopulated && candidateLine == 0)
+
+                                if (fits) {
+                                    val startInChap = blockBaseCharInChapter + sliceOffsetInPara
+                                    currentPageParas.add(
+                                        PageParagraph(
+                                            chapterIndex = chapter.index,
+                                            paragraphIndex = pIdx,
+                                            text = firstPartTrimmed,
+                                            spans = firstSpans,
+                                            charStartInParagraph = sliceOffsetInPara,
+                                            charStartInChapter = startInChap,
+                                            charEndInChapter = startInChap + firstPartTrimmed.length,
+                                            isSubheading = block.isSubheading,
+                                            textAlignOverride = effectiveTextAlign,
+                                            isContinuationFromPreviousPage = isContinuation,
+                                            continuesOnNextPage = safeSplitIdx < remainingText.length
+                                        )
+                                    )
+                                    usedHeightPx += gapBefore + sliceLayout.size.height
+                                    flushPage(filledScreen = true)
+
+                                    var nextStart = safeSplitIdx
+                                    while (nextStart < remainingText.length && remainingText[nextStart].isWhitespace()) {
+                                        nextStart++
+                                    }
+                                    if (nextStart >= remainingText.length) {
+                                        remainingText = ""
+                                    } else {
+                                        remainingSpans = sliceSpans(remainingSpans, nextStart, remainingText.length)
+                                        remainingText = remainingText.substring(nextStart)
+                                        sliceOffsetInPara += nextStart
+                                    }
+                                    sliceSuccess = true
+                                    break
+                                }
+                            }
+                        }
+                        candidateLine--
+                    }
+
+                    if (!sliceSuccess) {
+                        if (isPagePopulated) {
+                            flushPage(filledScreen = true)
+                            continue
+                        } else {
+                            // Emergency fallback on fresh page to prevent infinite loop: take first line
+                            val line0End = layout.getLineEnd(0, visibleEnd = false).coerceIn(1, remainingText.length)
+                            val fallbackSplit = findSafeWordSplitIndex(remainingText, line0End)
+                                .let { if (it > 0) it else line0End }
+                            val fallbackText = remainingText.substring(0, fallbackSplit).trimEnd()
+                            val fallbackSpans = sliceSpans(remainingSpans, 0, fallbackText.length)
                             val startInChap = blockBaseCharInChapter + sliceOffsetInPara
-                            val sliceHeightPx = layout.getLineBottom(lastFitLine).toInt()
                             currentPageParas.add(
                                 PageParagraph(
                                     chapterIndex = chapter.index,
                                     paragraphIndex = pIdx,
-                                    text = firstPartTrimmed,
-                                    spans = firstSpans,
+                                    text = fallbackText,
+                                    spans = fallbackSpans,
                                     charStartInParagraph = sliceOffsetInPara,
                                     charStartInChapter = startInChap,
-                                    charEndInChapter = startInChap + firstPartTrimmed.length,
-                                    isSubheading = false,
-                                    textAlignOverride = block.textAlignOverride,
+                                    charEndInChapter = startInChap + fallbackText.length,
+                                    isSubheading = block.isSubheading,
+                                    textAlignOverride = effectiveTextAlign,
                                     isContinuationFromPreviousPage = isContinuation,
-                                    continuesOnNextPage = true
+                                    continuesOnNextPage = fallbackSplit < remainingText.length
                                 )
                             )
-                            usedHeightPx += gapBefore + sliceHeightPx
+                            usedHeightPx += gapBefore + layout.getLineBottom(0).toInt()
                             flushPage(filledScreen = true)
 
-                            var nextStart = splitCharIdx
+                            var nextStart = fallbackSplit
                             while (nextStart < remainingText.length && remainingText[nextStart].isWhitespace()) {
                                 nextStart++
                             }
-                            if (nextStart >= remainingText.length) break
-                            remainingSpans = sliceSpans(remainingSpans, nextStart, remainingText.length)
-                            remainingText = remainingText.substring(nextStart)
-                            sliceOffsetInPara += nextStart
-                            continue
-                        }
-                    }
-
-                    // No lines fit in remaining space (or paragraph splitting is disabled):
-                    // flush current page if non-empty and retry on a fresh page
-                    if (currentPageParas.isNotEmpty() && !currentPageParas.all { it.isChapterTitle }) {
-                        flushPage(filledScreen = true)
-                    } else {
-                        // Fresh page and single paragraph is still taller than full screen: slice at last line fitting full page
-                        val freshRemainingPx = usableHeightPx - usedHeightPx - gapBefore
-                        var pageFitLine = 0
-                        for (lineIdx in 0 until layout.lineCount) {
-                            if (layout.getLineBottom(lineIdx) <= freshRemainingPx.toFloat()) {
-                                pageFitLine = lineIdx
+                            if (nextStart >= remainingText.length) {
+                                remainingText = ""
                             } else {
-                                break
+                                remainingSpans = sliceSpans(remainingSpans, nextStart, remainingText.length)
+                                remainingText = remainingText.substring(nextStart)
+                                sliceOffsetInPara += nextStart
                             }
                         }
-                        val safeLine = min(pageFitLine, (layout.lineCount - 1).coerceAtLeast(0))
-                        val splitCharIdx = layout.getLineEnd(safeLine, visibleEnd = false)
-                            .coerceIn(1, remainingText.length)
-                        val chunkText = remainingText.substring(0, splitCharIdx).trimEnd()
-                        val chunkSpans = sliceSpans(remainingSpans, 0, chunkText.length)
-                        val startInChap = blockBaseCharInChapter + sliceOffsetInPara
-                        val sliceHeightPx = layout.getLineBottom(safeLine).toInt()
-
-                        currentPageParas.add(
-                            PageParagraph(
-                                chapterIndex = chapter.index,
-                                paragraphIndex = pIdx,
-                                text = chunkText,
-                                spans = chunkSpans,
-                                charStartInParagraph = sliceOffsetInPara,
-                                charStartInChapter = startInChap,
-                                charEndInChapter = startInChap + chunkText.length,
-                                isSubheading = block.isSubheading,
-                                textAlignOverride = block.textAlignOverride,
-                                isContinuationFromPreviousPage = isContinuation,
-                                continuesOnNextPage = splitCharIdx < remainingText.length
-                            )
-                        )
-                        usedHeightPx += gapBefore + sliceHeightPx
-                        flushPage(filledScreen = true)
-
-                        var nextStart = splitCharIdx
-                        while (nextStart < remainingText.length && remainingText[nextStart].isWhitespace()) {
-                            nextStart++
-                        }
-                        if (nextStart >= remainingText.length) break
-                        remainingSpans = sliceSpans(remainingSpans, nextStart, remainingText.length)
-                        remainingText = remainingText.substring(nextStart)
-                        sliceOffsetInPara += nextStart
                     }
                 }
             }
@@ -561,7 +602,6 @@ object ReaderPaginator {
                     val imgHeightDp = (usableWidthDp / block.imageAspectRatio.coerceIn(0.3f, 3.5f))
                         .coerceIn(90f, usableHeightDp * 0.76f)
                     if (currentPageParas.isNotEmpty() &&
-                        !currentPageParas.all { it.isChapterTitle } &&
                         usableHeightDp - usedHeightDp < imgHeightDp
                     ) {
                         flushPage()
@@ -593,7 +633,8 @@ object ReaderPaginator {
                     val lineEnds = wrapLinesHeuristic(remainingText, maxCharsPerLine)
                     val totalLines = lineEnds.size.coerceAtLeast(1)
                     val remainingDp = usableHeightDp - usedHeightDp
-                    val fittingLines = floor((remainingDp + 2f) / lineHeightDp).toInt()
+                    val fittingLines = floor((remainingDp - 2f) / lineHeightDp).toInt()
+                    val minLinesToSplit = if (currentPageParas.isNotEmpty()) 2 else 1
 
                     if (totalLines <= fittingLines) {
                         val startInChap = blockBaseCharInChapter + sliceOffsetInPara
@@ -613,8 +654,8 @@ object ReaderPaginator {
                         )
                         usedHeightDp += totalLines * lineHeightDp + paraGapDp
                         break
-                    } else if (fittingLines >= 1 && !block.isSubheading && totalLines >= 2) {
-                        val safeFitLines = fittingLines.coerceIn(1, totalLines - 1)
+                    } else if (fittingLines >= minLinesToSplit && !block.isSubheading && totalLines >= 2) {
+                        val safeFitLines = fittingLines.coerceIn(minLinesToSplit, totalLines - 1)
                         val splitCharIdx = lineEnds[safeFitLines - 1].coerceIn(1, remainingText.length)
                         val firstPartTrimmed = remainingText.substring(0, splitCharIdx).trimEnd()
                         if (firstPartTrimmed.isNotEmpty() && splitCharIdx < remainingText.length) {
@@ -646,8 +687,9 @@ object ReaderPaginator {
                         }
                     }
 
-                    if (currentPageParas.isNotEmpty() && !currentPageParas.all { it.isChapterTitle }) {
+                    if (currentPageParas.isNotEmpty()) {
                         flushPage()
+                        continue
                     } else {
                         val maxPageLines = floor(usableHeightDp / lineHeightDp).toInt().coerceAtLeast(4)
                         val splitLine = min(maxPageLines, totalLines - 1).coerceAtLeast(1)
@@ -747,6 +789,76 @@ object ReaderPaginator {
             val e = (sp.end - sliceStart).coerceIn(0, len)
             if (e > s && sp.styleFlags != 0) InlineStyleSpan(s, e, sp.styleFlags) else null
         }
+    }
+
+    /**
+     * Resolves the exact [TextStyle] for a paragraph, ensuring 100% style parity between
+     * [paginateWithMeasurer] dynamic measurement and Compose UI rendering in [ReflowablePagedViewport].
+     */
+    fun resolveParagraphStyle(
+        isSubheading: Boolean,
+        isContinuation: Boolean,
+        isAsterism: Boolean,
+        textAlignOverride: String?,
+        bodyFirstLineStyle: TextStyle,
+        bodyContinuationStyle: TextStyle,
+        subheadingStyle: TextStyle
+    ): TextStyle {
+        val base = when {
+            isSubheading -> subheadingStyle
+            isContinuation -> bodyContinuationStyle
+            else -> bodyFirstLineStyle
+        }
+        return when {
+            isSubheading -> {
+                val align = when (textAlignOverride) {
+                    "LEFT" -> TextAlign.Start
+                    "RIGHT" -> TextAlign.End
+                    else -> TextAlign.Center
+                }
+                base.copy(textAlign = align)
+            }
+            isAsterism || textAlignOverride == "CENTER" -> base.copy(
+                textAlign = TextAlign.Center,
+                textIndent = TextIndent.None
+            )
+            textAlignOverride == "RIGHT" -> base.copy(
+                textAlign = TextAlign.End,
+                textIndent = TextIndent.None
+            )
+            else -> base
+        }
+    }
+
+    /**
+     * Finds a safe break boundary (whitespace or dash) at or before [rawSplitIdx] to prevent
+     * words from being cut in half across page turns.
+     */
+    internal fun findSafeWordSplitIndex(text: String, rawSplitIdx: Int): Int {
+        if (rawSplitIdx >= text.length) return text.length
+        if (rawSplitIdx <= 0) return 0
+
+        // If rawSplitIdx is already immediately after a whitespace or dash:
+        val prevChar = text[rawSplitIdx - 1]
+        if (prevChar.isWhitespace() || prevChar == '—' || prevChar == '–' || prevChar == '-') {
+            return rawSplitIdx
+        }
+
+        // If rawSplitIdx itself is on a whitespace:
+        if (text[rawSplitIdx].isWhitespace()) {
+            return rawSplitIdx
+        }
+
+        // Search backward for the nearest word or dash boundary
+        for (i in (rawSplitIdx - 1) downTo 1) {
+            val c = text[i]
+            if (c.isWhitespace() || c == '—' || c == '–' || c == '-') {
+                return i + 1
+            }
+        }
+
+        // Fallback for single giant words without spaces
+        return rawSplitIdx
     }
 
     /**

@@ -228,17 +228,9 @@ object ReaderPaginator {
 
                     val gapBefore = if (currentPageParas.isEmpty()) 0 else paraGapPx
                     val remainingPx = usableHeightPx - usedHeightPx - gapBefore
-                    val safeClearancePx = (bodyFirstLineStyle.fontSize.value * 0.9f).roundToInt().coerceIn(18, 36)
 
-                    // Paragraph fits completely if its rendered height fits with safe clearance
-                    // (or strictly within remainingPx on an empty page)
-                    val fitsWhole = if (currentPageParas.isEmpty()) {
-                        layout.size.height <= remainingPx
-                    } else {
-                        layout.size.height + safeClearancePx <= remainingPx
-                    }
-
-                    if (fitsWhole) {
+                    // Paragraph fits completely if its rendered height fits in remainingPx
+                    if (layout.size.height <= remainingPx) {
                         val startInChap = blockBaseCharInChapter + sliceOffsetInPara
                         currentPageParas.add(
                             PageParagraph(
@@ -260,10 +252,10 @@ object ReaderPaginator {
                     }
 
                     // Paragraph does not fit completely in remainingPx.
-                    // Find the last line that fits within remainingPx with safe line clearance
+                    // Find the last line that fits within remainingPx
                     var lastFitLine = -1
                     for (lineIdx in 0 until layout.lineCount) {
-                        if (layout.getLineBottom(lineIdx) + safeClearancePx <= remainingPx.toFloat()) {
+                        if (layout.getLineBottom(lineIdx) <= remainingPx.toFloat()) {
                             lastFitLine = lineIdx
                         } else {
                             break
@@ -274,17 +266,15 @@ object ReaderPaginator {
                     val canSplitParagraph = breakParagraphsAcrossPages && !block.isSubheading
                     val isPagePopulated = currentPageParas.isNotEmpty()
 
-                    // Standard e-reader orphan rule: if the page is already populated with previous content,
-                    // never orphan a single line at the bottom! Require at least 2 lines to fit with clearance;
-                    // otherwise, cleanly move the entire paragraph to start at the top of the next page.
-                    if (isPagePopulated && (!canSplitParagraph || fittingLines < 2)) {
+                    // If the page is already populated and not even 1 line fits,
+                    // or paragraph cannot be split, start on a fresh full page.
+                    if (isPagePopulated && (!canSplitParagraph || fittingLines < 1)) {
                         flushPage(filledScreen = true)
                         continue
                     }
 
-                    // Try candidate lines from lastFitLine down to minCandidate to find a slice that verified fits
-                    // within remainingPx with safeClearancePx and breaks at a clean word boundary.
-                    val minCandidate = if (isPagePopulated) 1 else 0
+                    // Try candidate lines from lastFitLine down to 0 to find a slice that fits
+                    // within remainingPx and breaks cleanly at a word boundary.
                     var candidateLine = if (lastFitLine >= 0) {
                         min(lastFitLine, layout.lineCount - 1)
                     } else {
@@ -292,7 +282,7 @@ object ReaderPaginator {
                     }
                     var sliceSuccess = false
 
-                    while (candidateLine >= minCandidate) {
+                    while (candidateLine >= 0) {
                         val rawSplitIdx = layout.getLineEnd(candidateLine, visibleEnd = false)
                             .coerceIn(1, remainingText.length)
                         val safeSplitIdx = findSafeWordSplitIndex(remainingText, rawSplitIdx)
@@ -308,7 +298,7 @@ object ReaderPaginator {
                                     constraints = widthConstraints
                                 )
 
-                                val fits = (sliceLayout.size.height + safeClearancePx <= remainingPx) ||
+                                val fits = sliceLayout.size.height <= remainingPx ||
                                     (!isPagePopulated && candidateLine == 0)
 
                                 if (fits) {
@@ -633,8 +623,7 @@ object ReaderPaginator {
                     val lineEnds = wrapLinesHeuristic(remainingText, maxCharsPerLine)
                     val totalLines = lineEnds.size.coerceAtLeast(1)
                     val remainingDp = usableHeightDp - usedHeightDp
-                    val fittingLines = floor((remainingDp - 2f) / lineHeightDp).toInt()
-                    val minLinesToSplit = if (currentPageParas.isNotEmpty()) 2 else 1
+                    val fittingLines = floor(remainingDp / lineHeightDp).toInt()
 
                     if (totalLines <= fittingLines) {
                         val startInChap = blockBaseCharInChapter + sliceOffsetInPara
@@ -654,8 +643,8 @@ object ReaderPaginator {
                         )
                         usedHeightDp += totalLines * lineHeightDp + paraGapDp
                         break
-                    } else if (fittingLines >= minLinesToSplit && !block.isSubheading && totalLines >= 2) {
-                        val safeFitLines = fittingLines.coerceIn(minLinesToSplit, totalLines - 1)
+                    } else if (fittingLines >= 1 && !block.isSubheading && totalLines >= 2) {
+                        val safeFitLines = fittingLines.coerceIn(1, totalLines - 1)
                         val splitCharIdx = lineEnds[safeFitLines - 1].coerceIn(1, remainingText.length)
                         val firstPartTrimmed = remainingText.substring(0, splitCharIdx).trimEnd()
                         if (firstPartTrimmed.isNotEmpty() && splitCharIdx < remainingText.length) {

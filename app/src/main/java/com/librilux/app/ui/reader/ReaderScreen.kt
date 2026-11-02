@@ -303,12 +303,13 @@ fun ReaderScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .clipToBounds()
                 ) {
                     val usableWidthPx = with(densityObj) {
                         (maxWidth - (settings.horizontalMarginDp * 2).dp).roundToPx().coerceAtLeast(100)
                     }
                     val usableHeightPx = with(densityObj) {
-                        (maxHeight - topPadDp - bottomPadDp - 14.dp).roundToPx().coerceAtLeast(100)
+                        (maxHeight - topPadDp - bottomPadDp).roundToPx().coerceAtLeast(100)
                     }
                     val paraGapPx = with(densityObj) {
                         settings.paragraphSpacingDp.dp.roundToPx().coerceAtLeast(0)
@@ -933,8 +934,7 @@ private fun ReflowablePagedViewport(
                     end = uiState.settings.horizontalMarginDp.dp,
                     top = topPadDp,
                     bottom = bottomPadDp
-                )
-                .clipToBounds(),
+                ),
             verticalArrangement = Arrangement.spacedBy(uiState.settings.paragraphSpacingDp.dp)
         ) {
             page.paragraphs.forEachIndexed { itemIdx, para ->

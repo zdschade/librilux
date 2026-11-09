@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.librilux.app.data.local.entity.HighlightEntity
 import com.librilux.app.data.storage.EpubImageCache
+import com.librilux.app.data.storage.PaginationLayoutKey
 import com.librilux.app.domain.PageParagraph
 import com.librilux.app.domain.ReaderPaginator
 import com.librilux.app.domain.model.BookChapter
@@ -122,12 +123,19 @@ import com.librilux.app.domain.model.RichTextStyles
 import com.librilux.app.ui.theme.IndustrialButton
 import com.librilux.app.ui.theme.IndustrialProgressBar
 import com.librilux.app.ui.theme.LibriluxTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+/** How long the "return to previous page" prompt stays on screen before hiding itself. */
+private const val RETURN_PROMPT_TIMEOUT_MS = 60_000L
+
+/** Safety valve: never hold the reading view behind the loading state for longer than this. */
+private const val LAYOUT_GATE_TIMEOUT_MS = 6_000L
 
 private data class ReaderSurfacePalette(
     val background: Color,
@@ -217,9 +225,11 @@ fun ReaderScreen(
     var pendingHighlightSelection by remember { mutableStateOf<PendingHighlightSelection?>(null) }
     var activeManagedHighlight by remember { mutableStateOf<HighlightEntity?>(null) }
 
+    // The "return to page" prompt is a convenience, not a modal: it retires itself after a
+    // minute so it never lingers over the text.
     LaunchedEffect(uiState.returnTarget) {
         if (uiState.returnTarget != null) {
-            kotlinx.coroutines.delay(12000L)
+            delay(RETURN_PROMPT_TIMEOUT_MS)
             viewModel.dismissReturnPrompt()
         }
     }
@@ -354,9 +364,46 @@ fun ReaderScreen(
                         }
                     }
 
+                    // The exact layout the paginator must have produced for text to be shown.
+                    // While this is stale/absent the Reading Viewport keeps its loading state so
+                    // text is never drawn at one size/spacing and then visibly re-flowed.
+                    val currentLayoutKey = if (book != null && book.format != BookFormat.PDF) {
+                        PaginationLayoutKey.from(
+                            fileHash = book.fileHash,
+                            settings = settings,
+                            usableWidthPx = usableWidthPx,
+                            usableHeightPx = usableHeightPx
+                        )
+                    } else {
+                        null
+                    }
+                    val pagedLayoutReady = currentLayoutKey == null ||
+                        (uiState.pages.isNotEmpty() && uiState.paginationKey == currentLayoutKey)
+                    var hasPaintedPagedText by remember(book?.id) { mutableStateOf(false) }
+                    var layoutGateExpired by remember(book?.id) { mutableStateOf(false) }
+
+                    LaunchedEffect(pagedLayoutReady) {
+                        if (pagedLayoutReady) hasPaintedPagedText = true
+                    }
+                    LaunchedEffect(book?.id, uiState.chapters.size) {
+                        if (book != null && book.format != BookFormat.PDF && uiState.chapters.isNotEmpty()) {
+                            delay(LAYOUT_GATE_TIMEOUT_MS)
+                            layoutGateExpired = true
+                        }
+                    }
+
                     // 1. Main Reading Viewport
                     when {
-                        book == null || uiState.isLoading || (book.format != BookFormat.PDF && uiState.pages.isEmpty() && uiState.errorMessage == null) -> {
+                        book == null || uiState.isLoading ||
+                            (book.format != BookFormat.PDF && uiState.pages.isEmpty() && uiState.errorMessage == null) ||
+                            (
+                                book.format != BookFormat.PDF &&
+                                    uiState.errorMessage == null &&
+                                    settings.scrollMode == ReaderScrollMode.PAGED &&
+                                    !hasPaintedPagedText &&
+                                    !pagedLayoutReady &&
+                                    !layoutGateExpired
+                                ) -> {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center
@@ -487,6 +534,20 @@ fun ReaderScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            val pagesLeftInChapter = uiState.pagesLeftInChapter
+                            if (pagesLeftInChapter != null) {
+                                Text(
+                                    text = when (pagesLeftInChapter) {
+                                        0 -> "last page"
+                                        1 -> "1 page left"
+                                        else -> "$pagesLeftInChapter pages left"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.mutedInk,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(start = 8.dp, end = 10.dp)
+                                )
+                            }
                             val pageLabel = if (book.format == BookFormat.PDF) {
                                 "${uiState.currentPageIndex + 1}/${uiState.pdfPageCount} • ${uiState.progressPercent.roundToInt()}%"
                             } else if (settings.scrollMode == ReaderScrollMode.PAGED && uiState.pages.isNotEmpty()) {

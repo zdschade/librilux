@@ -159,25 +159,6 @@ object RecentBookCache {
         return if (pair.first == key && pair.second.isNotEmpty()) pair.second else null
     }
 
-    fun getAnyCachedPagesForBook(fileHash: String, currentSettings: ReaderSettings): List<ReaderPage>? {
-        val pair = paginationCache[fileHash] ?: return null
-        val k = pair.first
-        val sameTypography = k.fontFamily == currentSettings.fontFamily &&
-            k.fontWeight == currentSettings.fontWeight &&
-            k.fontSizeSp == currentSettings.fontSizeSp &&
-            k.lineHeightMultiplier == currentSettings.lineHeightMultiplier &&
-            k.paragraphSpacingDp == currentSettings.paragraphSpacingDp &&
-            k.horizontalMarginDp == currentSettings.horizontalMarginDp &&
-            k.topMarginDp == currentSettings.topMarginDp &&
-            k.bottomMarginDp == currentSettings.bottomMarginDp &&
-            k.textAlign == currentSettings.textAlign &&
-            k.hyphenation == currentSettings.hyphenation &&
-            k.firstLineIndent == currentSettings.firstLineIndent &&
-            k.breakParagraphsAcrossPages == currentSettings.breakParagraphsAcrossPages &&
-            k.immersiveFullscreen == currentSettings.immersiveFullscreen
-        return if (sameTypography && pair.second.isNotEmpty()) pair.second else null
-    }
-
     fun putCachedPages(key: PaginationLayoutKey, pages: List<ReaderPage>) {
         if (key.fileHash.isBlank() || pages.isEmpty()) return
         if (paginationCache.size > 4 && !paginationCache.containsKey(key.fileHash)) {

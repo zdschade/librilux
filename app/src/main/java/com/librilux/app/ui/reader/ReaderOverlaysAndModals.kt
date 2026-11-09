@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -503,6 +504,21 @@ fun ReaderNavigationModal(
     val colors = LibriluxTheme.colors
     var activeTab by remember { mutableIntStateOf(initialTab) }
 
+    // Keep at least one chapter of context above the current chapter when the TOC opens.
+    val tocAnchorIndex = if (chapters.isEmpty()) {
+        0
+    } else {
+        (currentChapterIndex - 1).coerceIn(0, chapters.lastIndex)
+    }
+    val chaptersListState = rememberLazyListState(initialFirstVisibleItemIndex = tocAnchorIndex)
+
+    // Auto-scroll the table of contents to the chapter the user is currently reading.
+    LaunchedEffect(activeTab, currentChapterIndex, chapters.size) {
+        if (activeTab == 0 && chapters.isNotEmpty()) {
+            chaptersListState.scrollToItem(tocAnchorIndex)
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -568,6 +584,7 @@ fun ReaderNavigationModal(
                                 EmptyTabMessage("No chapters available.")
                             } else {
                                 LazyColumn(
+                                    state = chaptersListState,
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     items(chapters, key = { "toc_${it.index}" }) { chapter ->

@@ -65,12 +65,29 @@ data class ReaderUiState(
     val activeHighlightQuery: String = "",
     val nextBookInSeries: BookItem? = null,
     val showSeriesCompletionPrompt: Boolean = false,
-    val returnTarget: ReaderReturnTarget? = null
+    val returnTarget: ReaderReturnTarget? = null,
+    /**
+     * [PaginationLayoutKey] the current [pages] were measured for. `null` until the first
+     * pagination pass finishes, so the Reader can avoid painting text with a stale layout.
+     */
+    val paginationKey: PaginationLayoutKey? = null
 ) {
     val currentChapterTitle: String
         get() = chapters.getOrNull(currentChapterIndex)?.title
             ?: if (book?.format == BookFormat.PDF) "Page ${currentPageIndex + 1} of $pdfPageCount"
             else book?.title ?: ""
+
+    /**
+     * Pages remaining in the chapter being read (excluding the page currently on screen),
+     * or `null` when it cannot be determined (e.g. PDFs).
+     */
+    val pagesLeftInChapter: Int?
+        get() {
+            if (book?.format == BookFormat.PDF) return null
+            val page = pages.getOrNull(currentPageIndex) ?: return null
+            if (page.totalPagesInChapter <= 0) return null
+            return (page.totalPagesInChapter - page.pageInChapter).coerceAtLeast(0)
+        }
 
     val isCurrentPositionBookmarked: Boolean
         get() = bookmarks.any { b ->
@@ -179,41 +196,26 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             RecentBookCache.getOrLoadCachedChapters(app, book.fileHash)
         }
 
-        val cachedPages = RecentBookCache.getAnyCachedPagesForBook(book.fileHash, currentSettings)
-
         if (inMemoryParsed != null && inMemoryParsed.chapters.isNotEmpty() && book.format != BookFormat.PDF) {
             val validChapter = book.currentChapter.coerceIn(0, (inMemoryParsed.chapters.size - 1).coerceAtLeast(0))
             val validOffset = book.currentOffset.coerceAtLeast(0)
-            val initialPages = cachedPages ?: emptyList()
-            val targetPage = if (initialPages.isNotEmpty()) {
-                ReaderPaginator.findPageIndexForPosition(
-                    pages = initialPages,
-                    chapterIndex = validChapter,
-                    paragraphIndex = validOffset,
-                    charOffset = validOffset
-                )
-            } else {
-                0
-            }
-            val pct = if (initialPages.size > 1) {
-                ((targetPage + 1).toFloat() / initialPages.size.toFloat() * 100f).coerceIn(0f, 100f)
-            } else {
-                book.progressPercent
-            }
-            val initialP = initialPages.getOrNull(targetPage)
-
+            // `pages` is intentionally left empty: pagination depends on the on-screen viewport,
+            // which only exists after the first composition. Reusing pages measured for a different
+            // viewport made the reader paint text at one layout and then visibly re-flow/resize it
+            // once the real pagination pass landed. Empty pages keep the loading state up until
+            // [onViewportAndStyleReady] has produced the layout that is actually rendered.
             _uiState.update {
                 ReaderUiState(
                     book = book,
                     isLoading = false,
                     settings = currentSettings,
                     chapters = inMemoryParsed.chapters,
-                    pages = initialPages,
-                    currentPageIndex = targetPage,
+                    pages = emptyList(),
+                    currentPageIndex = 0,
                     currentChapterIndex = validChapter,
-                    currentParagraphIndex = initialP?.startParagraphIndex ?: validOffset,
-                    currentCharOffset = initialP?.startCharInChapter ?: validOffset,
-                    progressPercent = pct,
+                    currentParagraphIndex = validOffset,
+                    currentCharOffset = validOffset,
+                    progressPercent = book.progressPercent,
                     bookmarks = if (existingState.book?.fileHash == book.fileHash) existingState.bookmarks else emptyList(),
                     highlights = if (existingState.book?.fileHash == book.fileHash) existingState.highlights else emptyList(),
                     nextBookInSeries = nextInSeries,
@@ -369,12 +371,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         settings = settings,
                         pages = exactCached,
+                        paginationKey = layoutKey,
                         currentPageIndex = targetPage,
                         currentParagraphIndex = targetP?.startParagraphIndex ?: it.currentParagraphIndex,
                         currentCharOffset = targetP?.startCharInChapter ?: it.currentCharOffset,
                         progressPercent = computedPct
                     )
                 }
+            } else if (state.paginationKey != layoutKey) {
+                _uiState.update { it.copy(paginationKey = layoutKey) }
             }
             return
         }
@@ -425,6 +430,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         settings = settings,
                         pages = quickPages,
+                        paginationKey = layoutKey,
                         currentPageIndex = quickTarget,
                         currentParagraphIndex = quickP?.startParagraphIndex ?: it.currentParagraphIndex,
                         currentCharOffset = quickP?.startCharInChapter ?: it.currentCharOffset,
@@ -471,6 +477,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     settings = settings,
                     pages = pages,
+                    paginationKey = layoutKey,
                     currentPageIndex = targetPage,
                     currentParagraphIndex = finalP?.startParagraphIndex ?: it.currentParagraphIndex,
                     currentCharOffset = finalP?.startCharInChapter ?: it.currentCharOffset,

@@ -1,9 +1,18 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
+}
+
+val localProperties = Properties().apply {
+    val localPropFile = project.rootProject.file("local.properties")
+    if (localPropFile.exists()) {
+        localPropFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -24,10 +33,7 @@ android {
     }
 
     val keystoreFilePath = System.getenv("KEYSTORE_FILE")
-        ?: project.rootProject.file("local.properties").takeIf { it.exists() }?.let { propFile ->
-            java.util.Properties().apply { propFile.inputStream().use { load(it) } }
-                .getProperty("RELEASE_KEYSTORE_PATH")
-        }
+        ?: localProperties.getProperty("RELEASE_KEYSTORE_PATH")
     val keystoreFile = keystoreFilePath?.let { file(it) }
 
     signingConfigs {
@@ -35,20 +41,11 @@ android {
             if (keystoreFile != null && keystoreFile.exists()) {
                 storeFile = keystoreFile
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
-                    ?: project.rootProject.file("local.properties").takeIf { it.exists() }?.let { propFile ->
-                        java.util.Properties().apply { propFile.inputStream().use { load(it) } }
-                            .getProperty("RELEASE_KEYSTORE_PASSWORD")
-                    }
+                    ?: localProperties.getProperty("RELEASE_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
-                    ?: project.rootProject.file("local.properties").takeIf { it.exists() }?.let { propFile ->
-                        java.util.Properties().apply { propFile.inputStream().use { load(it) } }
-                            .getProperty("RELEASE_KEY_ALIAS")
-                    }
+                    ?: localProperties.getProperty("RELEASE_KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD")
-                    ?: project.rootProject.file("local.properties").takeIf { it.exists() }?.let { propFile ->
-                        java.util.Properties().apply { propFile.inputStream().use { load(it) } }
-                            .getProperty("RELEASE_KEY_PASSWORD")
-                    }
+                    ?: localProperties.getProperty("RELEASE_KEY_PASSWORD")
             }
         }
     }

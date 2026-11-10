@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -106,6 +107,7 @@ import com.librilux.app.data.local.entity.HighlightEntity
 import com.librilux.app.data.storage.EpubImageCache
 import com.librilux.app.data.storage.PaginationLayoutKey
 import com.librilux.app.domain.PageParagraph
+import com.librilux.app.domain.ReaderPage
 import com.librilux.app.domain.ReaderPaginator
 import com.librilux.app.domain.model.BookChapter
 import com.librilux.app.domain.model.BookFormat
@@ -799,6 +801,24 @@ private fun ReflowablePagedViewport(
         pageCount = { pages.size }
     )
 
+    // The fast first pass only measures the active chapter; the background full-book pass then
+    // replaces the page list and every *global* page index shifts, even though the page being
+    // read holds exactly the same content. The pager is index-addressed, so in the frame where
+    // the new list lands it composes the stale index against the new list and draws an
+    // unrelated page, then snaps back - the "text re-sizes/jumps right after a book opens"
+    // symptom. Pin the pager to the state's page index *before* the next measure pass so the
+    // swapped list is never measured at the previous index.
+    var lastPaintedPages by remember { mutableStateOf<List<ReaderPage>?>(null) }
+    SideEffect {
+        if (lastPaintedPages !== pages) {
+            lastPaintedPages = pages
+            val target = uiState.currentPageIndex.coerceIn(0, pages.lastIndex)
+            if (!pagerState.isScrollInProgress && pagerState.currentPage != target) {
+                pagerState.requestScrollToPage(target)
+            }
+        }
+    }
+
     LaunchedEffect(uiState.currentPageIndex, pages.size) {
         val target = uiState.currentPageIndex.coerceIn(0, pages.lastIndex)
         if (pagerState.settledPage != target && !pagerState.isScrollInProgress) {
@@ -878,7 +898,13 @@ private fun ReflowablePagedViewport(
     HorizontalPager(
         state = pagerState,
         beyondViewportPageCount = 1,
-        key = { pageIdx -> "page_$pageIdx" },
+        // Key by what the page *is* (chapter + position in chapter) instead of by its position in
+        // the list: a later pagination pass renumbers global indices while the page content stays
+        // put, so a content key lets the pager keep the same page across the swap.
+        key = { pageIdx ->
+            val page = pages[pageIdx]
+            "page_${page.chapterIndex}_${page.pageInChapter}"
+        },
         modifier = Modifier
             .fillMaxSize()
             .onGloballyPositioned { rootCoordinates = it }

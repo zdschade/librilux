@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -826,11 +827,17 @@ private fun ReflowablePagedViewport(
         }
     }
 
+    // This effect is only restarted when the pager or the page count changes, so `uiState` is a
+    // captured snapshot from that composition. Comparing against that stale `currentPageIndex`
+    // made the pager never report the page that was current when the effect was created: turning
+    // back to it left state (and the "pages left" counter, chapter, saved offset) one page behind.
+    // Always compare against the live value instead.
+    val latestPageIndex by rememberUpdatedState(uiState.currentPageIndex)
     LaunchedEffect(pagerState, pages.size) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { settledIdx ->
-                if (settledIdx != uiState.currentPageIndex) {
+                if (settledIdx != latestPageIndex) {
                     onPageChanged(settledIdx)
                 }
             }

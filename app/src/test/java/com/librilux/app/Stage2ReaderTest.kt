@@ -12,6 +12,7 @@ import com.librilux.app.domain.model.BookItem
 import com.librilux.app.domain.model.ChapterBlock
 import com.librilux.app.domain.model.ReaderSettings
 import com.librilux.app.domain.model.RichTextStyles
+import com.librilux.app.ui.reader.findWordBoundsAt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -601,6 +602,19 @@ class Stage2ReaderTest {
         assertTrue(pagesNoSplit.size >= 2)
         // When paragraph fits on a single page on its own, it should not be split across pages
         assertFalse(pagesNoSplit[0].paragraphs.last().continuesOnNextPage)
+    }
+
+    @Test
+    fun `findWordBoundsAt preserves leading and trailing punctuation for reader highlights`() {
+        val text = "“Hello, world!” (Test)"
+        val firstBounds = findWordBoundsAt(text, 2)
+        assertEquals("“Hello,", text.substring(firstBounds.first, firstBounds.second))
+
+        val secondBounds = findWordBoundsAt(text, 9)
+        assertEquals("world!”", text.substring(secondBounds.first, secondBounds.second))
+
+        val thirdBounds = findWordBoundsAt(text, 17)
+        assertEquals("(Test)", text.substring(thirdBounds.first, thirdBounds.second))
     }
 
     private fun sampleSeriesBook(id: Long, title: String, idx: Double) = BookItem(

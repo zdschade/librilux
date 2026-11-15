@@ -1362,7 +1362,8 @@ fun ManageHighlightDialog(
 }
 
 /**
- * Finds the start and end indices of the word surrounding [charOffset] in [text].
+ * Finds the start and end indices of the token (word plus any attached punctuation)
+ * surrounding [charOffset] in [text].
  */
 internal fun findWordBoundsAt(text: String, charOffset: Int): Pair<Int, Int> {
     if (text.isEmpty()) return 0 to 0
@@ -1375,15 +1376,7 @@ internal fun findWordBoundsAt(text: String, charOffset: Int): Pair<Int, Int> {
     while (end < text.length && !text[end].isWhitespace()) {
         end++
     }
-    var cleanStart = start
-    while (cleanStart < end && text[cleanStart] in "“”\"'([") {
-        cleanStart++
-    }
-    var cleanEnd = end
-    while (cleanEnd > cleanStart && text[cleanEnd - 1] in ".,;:!?\"'”)]") {
-        cleanEnd--
-    }
-    return if (cleanEnd > cleanStart) cleanStart to cleanEnd else start to max(start + 1, end)
+    return start to max(start + 1, end)
 }
 
 /**

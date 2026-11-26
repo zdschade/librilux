@@ -60,6 +60,7 @@ fun LibraryScreen(
     uiState: LibraryUiState,
     viewModel: LibraryViewModel,
     onOpenReader: (BookItem) -> Unit,
+    onOpenStatistics: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenOpdsCatalog: () -> Unit
 ) {
@@ -103,16 +104,15 @@ fun LibraryScreen(
             .background(colors.background)
             .statusBarsPadding()
     ) {
-        // 1. Top Bar (buttons kept as FIND, DRK/LGT, + IMPORT, CFG)
+        // 1. Top Bar (buttons: FIND, STAT, + IMPORT, CFG)
         TopIndustrialBar(
-            isDarkMode = uiState.isDarkMode,
             isSyncing = uiState.isSyncing,
             searchActive = showSearchBar || uiState.searchQuery.isNotEmpty(),
             onToggleSearch = {
                 showSearchBar = !showSearchBar
                 if (!showSearchBar) viewModel.setSearchQuery("")
             },
-            onToggleTheme = { viewModel.toggleDarkMode() },
+            onOpenStatistics = onOpenStatistics,
             onOpenImport = { showImportDialog = true },
             onOpenSettings = onOpenSettings
         )
@@ -355,11 +355,10 @@ fun LibraryScreen(
 
 @Composable
 private fun TopIndustrialBar(
-    isDarkMode: Boolean,
     isSyncing: Boolean,
     searchActive: Boolean,
     onToggleSearch: () -> Unit,
-    onToggleTheme: () -> Unit,
+    onOpenStatistics: () -> Unit,
     onOpenImport: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -389,8 +388,8 @@ private fun TopIndustrialBar(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                 )
                 IndustrialButton(
-                    text = if (isDarkMode) "DRK" else "LGT",
-                    onClick = onToggleTheme,
+                    text = "STAT",
+                    onClick = onOpenStatistics,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                 )
                 IndustrialButton(

@@ -234,7 +234,7 @@ fun SettingsScreen(
                 badgeText = "${uiState.totalBooksCount} Books"
             ) {
                 Text(
-                    text = "Export or restore your reading progress, custom shelves, bookmarks, highlights, and settings (.librilux.json). Book files themselves are never included.",
+                    text = "Export or restore your reading progress, reading statistics, custom shelves, bookmarks, highlights, and settings (.librilux.json). Book files themselves are never included.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.inkMuted
                 )

@@ -10,6 +10,7 @@ import com.librilux.app.domain.model.ReaderThemeMode
 import com.librilux.app.domain.model.Shelf
 import com.librilux.app.domain.model.SortField
 import com.librilux.app.domain.model.SortOrder
+import com.librilux.app.domain.stats.StatsChartType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -129,6 +130,13 @@ class AppPreferences(context: Context) {
     )
     val autoPromptTrackerSyncOnFinish: StateFlow<Boolean> = _autoPromptTrackerSyncOnFinish.asStateFlow()
 
+    private val _statsChartType = MutableStateFlow(
+        runCatching {
+            StatsChartType.valueOf(prefs.getString(KEY_STATS_CHART_TYPE, StatsChartType.LINE.name)!!)
+        }.getOrDefault(StatsChartType.LINE)
+    )
+    val statsChartType: StateFlow<StatsChartType> = _statsChartType.asStateFlow()
+
     private val preferenceChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
         when (key) {
             KEY_LIBRARY_TREE_URI -> _libraryTreeUri.value = sp.getString(KEY_LIBRARY_TREE_URI, null)
@@ -160,6 +168,9 @@ class AppPreferences(context: Context) {
             KEY_STORYGRAPH_ENABLED -> _storyGraphEnabled.value = sp.getBoolean(KEY_STORYGRAPH_ENABLED, true)
             KEY_GOODREADS_ENABLED -> _goodreadsEnabled.value = sp.getBoolean(KEY_GOODREADS_ENABLED, true)
             KEY_AUTO_PROMPT_TRACKER_ON_FINISH -> _autoPromptTrackerSyncOnFinish.value = sp.getBoolean(KEY_AUTO_PROMPT_TRACKER_ON_FINISH, true)
+            KEY_STATS_CHART_TYPE -> _statsChartType.value = runCatching {
+                StatsChartType.valueOf(sp.getString(KEY_STATS_CHART_TYPE, StatsChartType.LINE.name)!!)
+            }.getOrDefault(StatsChartType.LINE)
         }
     }
 
@@ -290,6 +301,11 @@ class AppPreferences(context: Context) {
         _autoPromptTrackerSyncOnFinish.value = enabled
     }
 
+    fun setStatsChartType(chartType: StatsChartType) {
+        prefs.edit().putString(KEY_STATS_CHART_TYPE, chartType.name).apply()
+        _statsChartType.value = chartType
+    }
+
     /**
      * Records the currently open book ID when the user enters the Reader, or `null` when
      * the user navigates back to the Library.
@@ -361,5 +377,6 @@ class AppPreferences(context: Context) {
         private const val KEY_STORYGRAPH_ENABLED = "storygraph_enabled"
         private const val KEY_GOODREADS_ENABLED = "goodreads_enabled"
         private const val KEY_AUTO_PROMPT_TRACKER_ON_FINISH = "auto_prompt_tracker_on_finish"
+        private const val KEY_STATS_CHART_TYPE = "stats_chart_type"
     }
 }

@@ -35,15 +35,46 @@ enum class BackupImportMode(val label: String, val description: String) {
  */
 @Serializable
 data class LibriluxBackupPayload(
-    val schemaVersion: Int = 1,
-    val appVersion: String = "0.3.0",
+    val schemaVersion: Int = 2,
+    val appVersion: String = "0.4.0",
     val exportedAt: Long = System.currentTimeMillis(),
     val preferences: BackupPreferencesRecord? = null,
     val shelves: List<BackupShelfRecord> = emptyList(),
     val books: List<BackupBookRecord> = emptyList(),
     val archivedProgress: List<BackupArchivedProgressRecord> = emptyList(),
     val bookmarks: List<BackupBookmarkRecord> = emptyList(),
-    val highlights: List<BackupHighlightRecord> = emptyList()
+    val highlights: List<BackupHighlightRecord> = emptyList(),
+    val readingStatsBuckets: List<BackupReadingStatsBucket> = emptyList(),
+    val bookCompletions: List<BackupBookCompletionRecord> = emptyList()
+)
+
+@Serializable
+data class BackupReadingStatsBucket(
+    val dateIso: String,
+    val dateEpochDay: Long,
+    val hourOfDay: Int,
+    val bookHash: String,
+    val bookTitle: String,
+    val bookAuthor: String,
+    val readingTimeMs: Long = 0L,
+    val pagesRead: Int = 0,
+    val wordsRead: Int = 0,
+    val wordsHighlighted: Int = 0,
+    val updatedAt: Long = 0L
+)
+
+@Serializable
+data class BackupBookCompletionRecord(
+    val bookHash: String,
+    val bookTitle: String,
+    val bookAuthor: String,
+    val completedAt: Long,
+    val completedDateIso: String,
+    val completedEpochDay: Long,
+    val completedHour: Int,
+    val totalReadingTimeMs: Long = 0L,
+    val source: String = "AUTO_END",
+    val updatedAt: Long = 0L
 )
 
 @Serializable
@@ -132,7 +163,9 @@ data class BackupExportResult(
     val bookCount: Int,
     val shelfCount: Int,
     val bookmarkCount: Int,
-    val highlightCount: Int
+    val highlightCount: Int,
+    val statsBucketCount: Int = 0,
+    val bookCompletionCount: Int = 0
 )
 
 data class BackupImportResult(
@@ -141,6 +174,8 @@ data class BackupImportResult(
     val shelvesRestored: Int,
     val bookmarksRestored: Int,
     val highlightsRestored: Int,
-    val settingsRestored: Boolean
+    val settingsRestored: Boolean,
+    val statsBucketsRestored: Int = 0,
+    val bookCompletionsRestored: Int = 0
 )
 

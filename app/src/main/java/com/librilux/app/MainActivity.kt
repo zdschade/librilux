@@ -21,11 +21,14 @@ import com.librilux.app.ui.reader.ReaderScreen
 import com.librilux.app.ui.reader.ReaderViewModel
 import com.librilux.app.ui.settings.SettingsScreen
 import com.librilux.app.ui.settings.SettingsViewModel
+import com.librilux.app.ui.stats.StatisticsScreen
+import com.librilux.app.ui.stats.StatisticsViewModel
 import com.librilux.app.ui.theme.LibriluxTheme
 
 private sealed interface AppDestination {
     data object Library : AppDestination
     data class Reader(val bookId: Long) : AppDestination
+    data object Statistics : AppDestination
     data object Settings : AppDestination
     data object OpdsCatalog : AppDestination
 }
@@ -34,6 +37,7 @@ class MainActivity : ComponentActivity() {
 
     private val libraryViewModel: LibraryViewModel by viewModels()
     private val readerViewModel: ReaderViewModel by viewModels()
+    private val statisticsViewModel: StatisticsViewModel by viewModels()
     private val settingsViewModel: SettingsViewModel by viewModels()
     private val integrationsViewModel: IntegrationsViewModel by viewModels()
 
@@ -112,11 +116,25 @@ class MainActivity : ComponentActivity() {
                                         readerViewModel.openBook(book, allKnownBooks)
                                         destination = AppDestination.Reader(book.id)
                                     },
+                                    onOpenStatistics = {
+                                        destination = AppDestination.Statistics
+                                    },
                                     onOpenSettings = {
                                         destination = AppDestination.Settings
                                     },
                                     onOpenOpdsCatalog = {
                                         destination = AppDestination.OpdsCatalog
+                                    }
+                                )
+                            }
+
+                            is AppDestination.Statistics -> {
+                                val statsState by statisticsViewModel.uiState.collectAsState()
+                                StatisticsScreen(
+                                    uiState = statsState,
+                                    viewModel = statisticsViewModel,
+                                    onBackToLibrary = {
+                                        destination = AppDestination.Library
                                     }
                                 )
                             }

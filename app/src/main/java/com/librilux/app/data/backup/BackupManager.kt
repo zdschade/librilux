@@ -6,10 +6,12 @@ import androidx.documentfile.provider.DocumentFile
 import com.librilux.app.data.local.AppPreferences
 import com.librilux.app.data.local.LibriluxDatabase
 import com.librilux.app.data.local.entity.ArchivedProgressEntity
+import com.librilux.app.data.local.entity.BookCompletionEntity
 import com.librilux.app.data.local.entity.BookEntity
 import com.librilux.app.data.local.entity.BookShelfCrossRef
 import com.librilux.app.data.local.entity.BookmarkEntity
 import com.librilux.app.data.local.entity.HighlightEntity
+import com.librilux.app.data.local.entity.ReadingStatsBucketEntity
 import com.librilux.app.data.local.entity.ShelfEntity
 import com.librilux.app.domain.model.LibraryViewMode
 import com.librilux.app.domain.model.SortField
@@ -35,6 +37,7 @@ class BackupManager(
     private val bookDao = database.bookDao()
     private val shelfDao = database.shelfDao()
     private val readerDataDao = database.readerDataDao()
+    private val readingStatsDao = database.readingStatsDao()
 
     private val json = Json {
         prettyPrint = true
@@ -52,6 +55,8 @@ class BackupManager(
         val allBookmarks = readerDataDao.getAllBookmarksOnce()
         val allHighlights = readerDataDao.getAllHighlightsOnce()
         val allArchived = bookDao.getAllArchivedProgressOnce()
+        val allStatsBuckets = readingStatsDao.getAllBucketsOnce()
+        val allBookCompletions = readingStatsDao.getAllCompletionsOnce()
 
         val prefsRecord = BackupPreferencesRecord(
             isDarkMode = preferences.isDarkMode.value,
@@ -139,16 +144,49 @@ class BackupManager(
             )
         }
 
+        val statsBucketRecords = allStatsBuckets.map { bucket ->
+            BackupReadingStatsBucket(
+                dateIso = bucket.dateIso,
+                dateEpochDay = bucket.dateEpochDay,
+                hourOfDay = bucket.hourOfDay,
+                bookHash = bucket.bookHash,
+                bookTitle = bucket.bookTitle,
+                bookAuthor = bucket.bookAuthor,
+                readingTimeMs = bucket.readingTimeMs,
+                pagesRead = bucket.pagesRead,
+                wordsRead = bucket.wordsRead,
+                wordsHighlighted = bucket.wordsHighlighted,
+                updatedAt = bucket.updatedAt
+            )
+        }
+
+        val completionRecords = allBookCompletions.map { c ->
+            BackupBookCompletionRecord(
+                bookHash = c.bookHash,
+                bookTitle = c.bookTitle,
+                bookAuthor = c.bookAuthor,
+                completedAt = c.completedAt,
+                completedDateIso = c.completedDateIso,
+                completedEpochDay = c.completedEpochDay,
+                completedHour = c.completedHour,
+                totalReadingTimeMs = c.totalReadingTimeMs,
+                source = c.source,
+                updatedAt = c.updatedAt
+            )
+        }
+
         LibriluxBackupPayload(
-            schemaVersion = 1,
-            appVersion = "0.3.0",
+            schemaVersion = 2,
+            appVersion = "0.4.0",
             exportedAt = System.currentTimeMillis(),
             preferences = prefsRecord,
             shelves = shelfRecords,
             books = bookRecords,
             archivedProgress = archivedRecords,
             bookmarks = bookmarkRecords,
-            highlights = highlightRecords
+            highlights = highlightRecords,
+            readingStatsBuckets = statsBucketRecords,
+            bookCompletions = completionRecords
         )
     }
 
@@ -173,11 +211,13 @@ class BackupManager(
                 bookCount = payload.books.size,
                 shelfCount = payload.shelves.size,
                 bookmarkCount = payload.bookmarks.size,
-                highlightCount = payload.highlights.size
+                highlightCount = payload.highlights.size,
+                statsBucketCount = payload.readingStatsBuckets.size,
+                bookCompletionCount = payload.bookCompletions.size
             )
             preferences.recordBackupSuccess(
                 timestampMs = payload.exportedAt,
-                summary = "Exported ${result.bookCount} books, ${result.bookmarkCount} bookmarks, ${result.highlightCount} highlights"
+                summary = "Exported ${result.bookCount} books, ${result.bookmarkCount} bookmarks, ${result.highlightCount} highlights, ${result.statsBucketCount} stat buckets"
             )
             result
         }
@@ -226,7 +266,9 @@ class BackupManager(
                 bookCount = payload.books.size,
                 shelfCount = payload.shelves.size,
                 bookmarkCount = payload.bookmarks.size,
-                highlightCount = payload.highlights.size
+                highlightCount = payload.highlights.size,
+                statsBucketCount = payload.readingStatsBuckets.size,
+                bookCompletionCount = payload.bookCompletions.size
             )
         }
     }
@@ -522,7 +564,81 @@ class BackupManager(
             }
         }
 
-        // 5. Optionally restore App & Reader Settings
+        // 5. Restore Reading Statistics Buckets & Book Completions
+        var statsBucketsRestored = 0
+        var bookCompletionsRestored = 0
+
+        if (mode == BackupImportMode.OVERWRITE) {
+            readingStatsDao.clearAllStats()
+            val toInsertBuckets = payload.readingStatsBuckets.map { b ->
+                ReadingStatsBucketEntity(
+                    dateIso = b.dateIso,
+                    dateEpochDay = b.dateEpochDay,
+                    hourOfDay = b.hourOfDay.coerceIn(0, 23),
+                    bookHash = b.bookHash,
+                    bookTitle = b.bookTitle,
+                    bookAuthor = b.bookAuthor,
+                    readingTimeMs = b.readingTimeMs.coerceAtLeast(0L),
+                    pagesRead = b.pagesRead.coerceAtLeast(0),
+                    wordsRead = b.wordsRead.coerceAtLeast(0),
+                    wordsHighlighted = b.wordsHighlighted.coerceAtLeast(0),
+                    updatedAt = b.updatedAt
+                )
+            }
+            if (toInsertBuckets.isNotEmpty()) {
+                readingStatsDao.upsertBuckets(toInsertBuckets)
+                statsBucketsRestored = toInsertBuckets.size
+            }
+            val toInsertCompletions = payload.bookCompletions.map { c ->
+                BookCompletionEntity(
+                    bookHash = c.bookHash,
+                    bookTitle = c.bookTitle,
+                    bookAuthor = c.bookAuthor,
+                    completedAt = c.completedAt,
+                    completedDateIso = c.completedDateIso,
+                    completedEpochDay = c.completedEpochDay,
+                    completedHour = c.completedHour.coerceIn(0, 23),
+                    totalReadingTimeMs = c.totalReadingTimeMs.coerceAtLeast(0L),
+                    source = c.source,
+                    updatedAt = c.updatedAt
+                )
+            }
+            if (toInsertCompletions.isNotEmpty()) {
+                readingStatsDao.insertCompletionsIfAbsent(toInsertCompletions)
+                bookCompletionsRestored = toInsertCompletions.size
+            }
+        } else {
+            // SMART_MERGE: take max(local, backup) per (dateIso, hourOfDay, bookHash) to avoid double-counting
+            val existingByKey = readingStatsDao.getAllBucketsOnce().associateBy {
+                Triple(it.dateIso, it.hourOfDay, it.bookHash)
+            }
+            val mergedBuckets = mergeStatsBucketsSmart(existingByKey, payload.readingStatsBuckets)
+            if (mergedBuckets.isNotEmpty()) {
+                readingStatsDao.upsertBuckets(mergedBuckets)
+                statsBucketsRestored = mergedBuckets.size
+            }
+            for (c in payload.bookCompletions) {
+                val insertedId = readingStatsDao.insertCompletionIfAbsent(
+                    BookCompletionEntity(
+                        bookHash = c.bookHash,
+                        bookTitle = c.bookTitle,
+                        bookAuthor = c.bookAuthor,
+                        completedAt = c.completedAt,
+                        completedDateIso = c.completedDateIso,
+                        completedEpochDay = c.completedEpochDay,
+                        completedHour = c.completedHour.coerceIn(0, 23),
+                        totalReadingTimeMs = c.totalReadingTimeMs.coerceAtLeast(0L),
+                        source = c.source,
+                        updatedAt = c.updatedAt
+                    )
+                )
+                if (insertedId > 0L) {
+                    bookCompletionsRestored++
+                }
+            }
+        }
+
+        // 6. Optionally restore App & Reader Settings
         var settingsRestored = false
         val prefsRecord = payload.preferences
         if (restoreAppSettings && prefsRecord != null) {
@@ -545,11 +661,56 @@ class BackupManager(
             shelvesRestored = shelvesRestored,
             bookmarksRestored = bookmarksRestored,
             highlightsRestored = highlightsRestored,
-            settingsRestored = settingsRestored
+            settingsRestored = settingsRestored,
+            statsBucketsRestored = statsBucketsRestored,
+            bookCompletionsRestored = bookCompletionsRestored
         )
     }
 
     companion object {
+        fun mergeStatsBucketsSmart(
+            existingByKey: Map<Triple<String, Int, String>, ReadingStatsBucketEntity>,
+            incoming: List<BackupReadingStatsBucket>
+        ): List<ReadingStatsBucketEntity> {
+            val result = mutableListOf<ReadingStatsBucketEntity>()
+            for (b in incoming) {
+                val hour = b.hourOfDay.coerceIn(0, 23)
+                val key = Triple(b.dateIso, hour, b.bookHash)
+                val existing = existingByKey[key]
+                if (existing != null) {
+                    val merged = existing.copy(
+                        bookTitle = existing.bookTitle.ifBlank { b.bookTitle },
+                        bookAuthor = existing.bookAuthor.ifBlank { b.bookAuthor },
+                        readingTimeMs = maxOf(existing.readingTimeMs, b.readingTimeMs.coerceAtLeast(0L)),
+                        pagesRead = maxOf(existing.pagesRead, b.pagesRead.coerceAtLeast(0)),
+                        wordsRead = maxOf(existing.wordsRead, b.wordsRead.coerceAtLeast(0)),
+                        wordsHighlighted = maxOf(existing.wordsHighlighted, b.wordsHighlighted.coerceAtLeast(0)),
+                        updatedAt = maxOf(existing.updatedAt, b.updatedAt)
+                    )
+                    if (merged != existing) {
+                        result.add(merged)
+                    }
+                } else {
+                    result.add(
+                        ReadingStatsBucketEntity(
+                            dateIso = b.dateIso,
+                            dateEpochDay = b.dateEpochDay,
+                            hourOfDay = hour,
+                            bookHash = b.bookHash,
+                            bookTitle = b.bookTitle,
+                            bookAuthor = b.bookAuthor,
+                            readingTimeMs = b.readingTimeMs.coerceAtLeast(0L),
+                            pagesRead = b.pagesRead.coerceAtLeast(0),
+                            wordsRead = b.wordsRead.coerceAtLeast(0),
+                            wordsHighlighted = b.wordsHighlighted.coerceAtLeast(0),
+                            updatedAt = b.updatedAt
+                        )
+                    )
+                }
+            }
+            return result
+        }
+
         fun normalizeTitleAuthor(title: String, author: String): String {
             val cleanTitle = title.trim().lowercase(Locale.ROOT).replace(Regex("""\s+"""), " ")
             val cleanAuthor = author.trim().lowercase(Locale.ROOT).replace(Regex("""\s+"""), " ")

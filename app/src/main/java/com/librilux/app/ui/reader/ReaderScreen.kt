@@ -70,7 +70,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -271,6 +275,26 @@ fun ReaderScreen(
         }
     }
 
+    // Track active foreground reading time strictly while ReaderScreen is mounted and Activity is resumed
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.onReaderForegrounded()
+                Lifecycle.Event.ON_PAUSE -> viewModel.onReaderBackgrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            viewModel.onReaderForegrounded()
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.onReaderBackgrounded()
+        }
+    }
+
     LibriluxTheme(darkTheme = isDarkReader) {
         val insetsModifier = if (settings.immersiveFullscreen) {
             Modifier.displayCutoutPadding()
@@ -285,6 +309,14 @@ fun ReaderScreen(
                 .fillMaxSize()
                 .background(palette.background)
                 .then(insetsModifier)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                            viewModel.onReaderUserInteraction()
+                        }
+                    }
+                }
         ) {
             val densityObj = LocalDensity.current
             val textMeasurer = rememberTextMeasurer(cacheSize = 64)

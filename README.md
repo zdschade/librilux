@@ -20,3 +20,39 @@ If you don't like this EReader, feel free to fork or submit a PR. Additionally, 
 - eBoox
 - Moon+ Reader
 - Lithium
+
+## Development
+
+### Prerequisites
+- **JDK 17**
+- **Android SDK** (API 35) with `platform-tools` (`adb`) installed
+- Create a `local.properties` file in the project root pointing to your Android SDK if you aren't opening the project in Android Studio:
+  ```properties
+  sdk.dir=/path/to/Android/sdk
+  ```
+
+### Build & Install over ADB
+1. Enable **Developer Options** and **USB Debugging** (or **Wireless Debugging**) on your Android device, then connect it to your computer.
+2. Verify your device is detected:
+   ```bash
+   adb devices
+   ```
+3. Build and install the debug APK directly onto the connected device:
+   - **Windows (PowerShell / CMD):**
+     ```powershell
+     .\gradlew.bat :app:installDebug
+     ```
+   - **macOS / Linux:**
+     ```bash
+     ./gradlew :app:installDebug
+     ```
+4. Alternatively, build the APK and install it manually with `adb`:
+   ```bash
+   ./gradlew :app:assembleDebug
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+### Running Tests
+```bash
+./gradlew :app:testDebugUnitTest
+```

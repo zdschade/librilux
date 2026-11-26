@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.librilux.app.data.local.AppPreferences
 import com.librilux.app.data.local.LibriluxDatabase
+import com.librilux.app.data.local.entity.BookCompletionEntity
 import com.librilux.app.data.local.entity.BookmarkEntity
 import com.librilux.app.data.local.entity.HighlightEntity
 import com.librilux.app.data.parser.BookContentParser
@@ -15,6 +16,7 @@ import com.librilux.app.data.storage.PaginationLayoutKey
 import com.librilux.app.data.storage.RecentBookCache
 import com.librilux.app.domain.ReaderPage
 import com.librilux.app.domain.ReaderPaginator
+import com.librilux.app.domain.stats.ReadingSessionTracker
 import com.librilux.app.domain.model.BookChapter
 import com.librilux.app.domain.model.BookFormat
 import com.librilux.app.domain.model.BookItem
@@ -101,6 +103,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val database = LibriluxDatabase.getInstance(application)
     private val bookDao = database.bookDao()
     private val readerDataDao = database.readerDataDao()
+    private val readingStatsDao = database.readingStatsDao()
     val preferences = AppPreferences(application)
 
     private val _uiState = MutableStateFlow(
@@ -112,6 +115,67 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private var highlightObserverJob: Job? = null
     private var progressPersistJob: Job? = null
     private var paginationJob: Job? = null
+    private var statsTickJob: Job? = null
+
+    private val sessionTracker = ReadingSessionTracker(
+        onEmitBucketDelta = { delta ->
+            viewModelScope.launch(Dispatchers.IO) {
+                readingStatsDao.incrementBucket(
+                    dateIso = delta.dateIso,
+                    dateEpochDay = delta.dateEpochDay,
+                    hourOfDay = delta.hourOfDay,
+                    bookHash = delta.bookHash,
+                    bookTitle = delta.bookTitle,
+                    bookAuthor = delta.bookAuthor,
+                    deltaReadingTimeMs = delta.deltaReadingTimeMs,
+                    deltaPagesRead = delta.deltaPagesRead,
+                    deltaWordsRead = delta.deltaWordsRead,
+                    deltaWordsHighlighted = delta.deltaWordsHighlighted,
+                    updatedAt = delta.updatedAt
+                )
+            }
+        },
+        onEmitBookCompletion = { completion ->
+            viewModelScope.launch(Dispatchers.IO) {
+                val totalBookTime = readingStatsDao.getTotalReadingTimeForBook(completion.bookHash)
+                readingStatsDao.insertCompletionIfAbsent(
+                    BookCompletionEntity(
+                        bookHash = completion.bookHash,
+                        bookTitle = completion.bookTitle,
+                        bookAuthor = completion.bookAuthor,
+                        completedAt = completion.completedAt,
+                        completedDateIso = completion.completedDateIso,
+                        completedEpochDay = completion.completedEpochDay,
+                        completedHour = completion.completedHour,
+                        totalReadingTimeMs = totalBookTime,
+                        source = completion.source,
+                        updatedAt = completion.completedAt
+                    )
+                )
+            }
+        }
+    )
+
+    fun onReaderForegrounded() {
+        sessionTracker.onForegrounded()
+        statsTickJob?.cancel()
+        statsTickJob = viewModelScope.launch {
+            while (true) {
+                delay(30_000L)
+                sessionTracker.onPeriodicTick()
+            }
+        }
+    }
+
+    fun onReaderBackgrounded() {
+        statsTickJob?.cancel()
+        statsTickJob = null
+        sessionTracker.onBackgrounded()
+    }
+
+    fun onReaderUserInteraction() {
+        sessionTracker.onUserInteraction()
+    }
 
     init {
         viewModelScope.launch {
@@ -183,6 +247,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
         // Record that this book is actively open in the Reader so cold-start reopens here
         preferences.setLastOpenBookId(book.id)
+
+        sessionTracker.openBook(
+            bookHash = book.fileHash,
+            bookTitle = book.title,
+            bookAuthor = book.author,
+            initialPageIndex = if (book.format == BookFormat.PDF) book.currentOffset.coerceAtLeast(0) else -1,
+            initialPageWordCount = 0,
+            isInitiallyFinished = book.isFinished || book.progressPercent >= ReadingSessionTracker.COMPLETION_THRESHOLD_PERCENT
+        )
 
         val app = getApplication<Application>()
         val currentSettings = preferences.readerSettings.value
@@ -319,7 +392,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun onExitReaderToLibrary() {
         preferences.setLastOpenBookId(null)
+        statsTickJob?.cancel()
+        statsTickJob = null
+        sessionTracker.closeBook()
         flushPendingProgressNow()
+    }
+
+    override fun onCleared() {
+        statsTickJob?.cancel()
+        sessionTracker.closeBook()
+        super.onCleared()
     }
 
     /**
@@ -378,6 +460,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         progressPercent = computedPct
                     )
                 }
+                sessionTracker.onPageAnchorUpdated(targetPage, ReadingSessionTracker.countWordsInPage(targetP))
             } else if (state.paginationKey != layoutKey) {
                 _uiState.update { it.copy(paginationKey = layoutKey) }
             }
@@ -437,6 +520,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         progressPercent = quickPct
                     )
                 }
+                sessionTracker.onPageAnchorUpdated(quickTarget, ReadingSessionTracker.countWordsInPage(quickP))
             }
 
             // Full-book pass in background
@@ -484,13 +568,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     progressPercent = computedPct
                 )
             }
+            sessionTracker.onPageAnchorUpdated(targetPage, ReadingSessionTracker.countWordsInPage(finalP))
         }
     }
 
     /**
      * Called when the user settles on [pageIndex] in Paged mode.
      */
-    fun onPageChanged(pageIndex: Int) {
+    fun onPageChanged(pageIndex: Int, isJump: Boolean = false) {
         val state = _uiState.value
         val pages = state.pages
         if (pages.isEmpty()) return
@@ -502,6 +587,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             ((clamped + 1).toFloat() / pages.size.toFloat() * 100f).coerceIn(0f, 100f)
         }
+
+        val pageWords = ReadingSessionTracker.countWordsInPage(page)
+        if (isJump) {
+            sessionTracker.onJumpToPosition(clamped, pageWords)
+        } else {
+            sessionTracker.onSequentialPageChanged(clamped, pageWords)
+        }
+        sessionTracker.onProgressUpdated(pct, viaJump = isJump)
 
         val isAtEnd = clamped == pages.lastIndex
         val returnTarget = state.returnTarget
@@ -548,6 +641,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         )
         val clampedPct = overallProgressPercent.coerceIn(0f, 100f)
 
+        val pageWords = ReadingSessionTracker.countWordsInPage(state.pages.getOrNull(targetPage))
+        sessionTracker.onSequentialPageChanged(targetPage, pageWords)
+        sessionTracker.onProgressUpdated(clampedPct, viaJump = false)
+
         _uiState.update {
             it.copy(
                 currentPageIndex = targetPage,
@@ -555,7 +652,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 currentParagraphIndex = paragraphIndex,
                 currentCharOffset = charOffset,
                 progressPercent = clampedPct,
-                showSeriesCompletionPrompt = (isAtEnd || clampedPct >= 99.5f) && it.nextBookInSeries != null
+                showSeriesCompletionPrompt = (isAtEnd || clampedPct >= ReadingSessionTracker.COMPLETION_THRESHOLD_PERCENT) && it.nextBookInSeries != null
             )
         }
 
@@ -569,7 +666,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * Called when viewing a PDF and the page count or active page changes.
      */
-    fun onPdfPageChanged(pageIndex: Int, totalPages: Int) {
+    fun onPdfPageChanged(pageIndex: Int, totalPages: Int, isJump: Boolean = false) {
         val validTotal = totalPages.coerceAtLeast(1)
         val clampedPage = pageIndex.coerceIn(0, validTotal - 1)
         val pct = if (validTotal <= 1) {
@@ -577,6 +674,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             ((clampedPage + 1).toFloat() / validTotal.toFloat() * 100f).coerceIn(0f, 100f)
         }
+
+        if (isJump) {
+            sessionTracker.onJumpToPosition(clampedPage, 0)
+        } else {
+            sessionTracker.onSequentialPageChanged(clampedPage, 0)
+        }
+        sessionTracker.onProgressUpdated(pct, viaJump = isJump)
+
         val isAtEnd = clampedPage == validTotal - 1
         val returnTarget = _uiState.value.returnTarget
         val updatedReturnTarget = if (returnTarget != null && clampedPage == returnTarget.pageIndex) {
@@ -633,7 +738,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
-            onPdfPageChanged(paragraphIndex, state.pdfPageCount)
+            onPdfPageChanged(paragraphIndex, state.pdfPageCount, isJump = true)
             return
         }
 
@@ -655,7 +760,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         _uiState.update { it.copy(activeHighlightQuery = highlightQuery) }
-        onPageChanged(targetPage)
+        onPageChanged(targetPage, isJump = true)
     }
 
     /**
@@ -707,7 +812,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
-        onPageChanged(targetPage)
+        onPageChanged(targetPage, isJump = true)
     }
 
     /**
@@ -733,9 +838,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (state.book?.format == BookFormat.PDF) {
-            onPdfPageChanged(pageIndex, state.pdfPageCount)
+            onPdfPageChanged(pageIndex, state.pdfPageCount, isJump = true)
         } else {
-            onPageChanged(pageIndex)
+            onPageChanged(pageIndex, isJump = true)
         }
     }
 
@@ -747,7 +852,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(returnTarget = null) }
         val state = _uiState.value
         if (state.book?.format == BookFormat.PDF) {
-            onPdfPageChanged(target.pageIndex, state.pdfPageCount)
+            onPdfPageChanged(target.pageIndex, state.pdfPageCount, isJump = true)
         } else {
             jumpToPosition(
                 chapterIndex = target.chapterIndex,
@@ -823,6 +928,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val book = _uiState.value.book ?: return
         val cleanText = selectedText.trim()
         if (cleanText.isEmpty()) return
+
+        sessionTracker.recordHighlightWords(cleanText)
 
         viewModelScope.launch {
             readerDataDao.insertHighlight(
@@ -976,7 +1083,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val book = _uiState.value.book ?: return
         val clampedPct = progressPercent.coerceIn(0f, 100f)
-        val isFinished = clampedPct >= 99.5f
+        val isFinished = clampedPct >= ReadingSessionTracker.COMPLETION_THRESHOLD_PERCENT
         val now = System.currentTimeMillis()
         updateCachedBookProgressInSnapshot(book.id, chapterIndex, offset, clampedPct, isFinished, now)
 
@@ -998,7 +1105,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val book = state.book ?: return
         val clampedPct = state.progressPercent.coerceIn(0f, 100f)
-        val isFinished = clampedPct >= 99.5f
+        val isFinished = clampedPct >= ReadingSessionTracker.COMPLETION_THRESHOLD_PERCENT
         val now = System.currentTimeMillis()
         val pages = state.pages
         val page = pages.getOrNull(state.currentPageIndex)

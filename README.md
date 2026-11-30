@@ -5,6 +5,8 @@ A fast, lightweight, native Android eReader written in Kotlin and Jetpack Compos
 > [!IMPORTANT]
 > This app was 100% vibe coded, originally only for my own purposes. Functionality may be inconsistent, source code may be slop. Proceed at your own risk. (Logo was made by hand)
 
+This started as an experiment to see how well GenAI could do native apps with little specific direction from me. Pure vibes, if you will. However, I do review the code it writes and use/test this myself on an almost daily basis. I am continually fixing bugs, issues, and inconsistencies as I see them. The goal is to turn this into a robust EReader while still using it to play with these new tools. Suggestions and bug reports are apprectiated. 
+
 ## Key Features:
 - Your standard library and reader.
 - Grouping by series, custom shelves.

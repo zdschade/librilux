@@ -834,13 +834,12 @@ private fun ReflowablePagedViewport(
         pageCount = { pages.size }
     )
 
+    // Track which `pages` list instance `pagerState` is currently aligned to.
     // The fast first pass only measures the active chapter; the background full-book pass then
-    // replaces the page list and every *global* page index shifts, even though the page being
-    // read holds exactly the same content. The pager is index-addressed, so in the frame where
-    // the new list lands it composes the stale index against the new list and draws an
-    // unrelated page, then snaps back - the "text re-sizes/jumps right after a book opens"
-    // symptom. Pin the pager to the state's page index *before* the next measure pass so the
-    // swapped list is never measured at the previous index.
+    // replaces `pages` and shifts global page indices even though the reading position is the same.
+    // While `syncedPages !== pages`, `pagerState.settledPage` still holds an index from the OLD
+    // list and MUST NOT be reported as a user page turn.
+    var syncedPages by remember { mutableStateOf<List<ReaderPage>?>(null) }
     var lastPaintedPages by remember { mutableStateOf<List<ReaderPage>?>(null) }
     SideEffect {
         if (lastPaintedPages !== pages) {
@@ -852,25 +851,33 @@ private fun ReflowablePagedViewport(
         }
     }
 
-    LaunchedEffect(uiState.currentPageIndex, pages.size) {
+    LaunchedEffect(pages, uiState.currentPageIndex) {
         val target = uiState.currentPageIndex.coerceIn(0, pages.lastIndex)
-        if (pagerState.settledPage != target && !pagerState.isScrollInProgress) {
+        if (syncedPages !== pages) {
+            // Always realign when the backing page list changed (even if a swipe/animation on the
+            // old list's indices was in progress), otherwise the old index would settle against
+            // the new list and jump the user to an unrelated earlier page.
+            if (pagerState.currentPage != target || pagerState.settledPage != target || pagerState.isScrollInProgress) {
+                pagerState.scrollToPage(target)
+            }
+            syncedPages = pages
+        } else if (pagerState.settledPage != target && !pagerState.isScrollInProgress) {
             pagerState.scrollToPage(target)
         }
     }
 
-    // This effect is only restarted when the pager or the page count changes, so `uiState` is a
-    // captured snapshot from that composition. Comparing against that stale `currentPageIndex`
-    // made the pager never report the page that was current when the effect was created: turning
-    // back to it left state (and the "pages left" counter, chapter, saved offset) one page behind.
-    // Always compare against the live value instead.
+    // Keyed strictly on `pagerState` (not `pages.size`) so replacing `pages` never restarts the
+    // collector and re-emits a stale `settledPage` from the previous pagination list.
+    val latestPages by rememberUpdatedState(pages)
     val latestPageIndex by rememberUpdatedState(uiState.currentPageIndex)
-    LaunchedEffect(pagerState, pages.size) {
+    val latestOnPageChanged by rememberUpdatedState(onPageChanged)
+    LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { settledIdx ->
+                if (syncedPages !== latestPages) return@collect
                 if (settledIdx != latestPageIndex) {
-                    onPageChanged(settledIdx)
+                    latestOnPageChanged(settledIdx)
                 }
             }
     }
@@ -886,18 +893,22 @@ private fun ReflowablePagedViewport(
     var lastAutoPageTurnMs by remember { mutableLongStateOf(0L) }
 
     val turnToPrevPage: () -> Unit = {
-        val cur = pagerState.currentPage
-        if (cur > 0) {
-            scope.launch {
-                pagerState.animateScrollToPage(cur - 1, animationSpec = tween(durationMillis = 150))
+        if (syncedPages === pages) {
+            val cur = pagerState.currentPage
+            if (cur > 0) {
+                scope.launch {
+                    pagerState.animateScrollToPage(cur - 1, animationSpec = tween(durationMillis = 150))
+                }
             }
         }
     }
     val turnToNextPage: () -> Unit = {
-        val cur = pagerState.currentPage
-        if (cur + 1 < pages.size) {
-            scope.launch {
-                pagerState.animateScrollToPage(cur + 1, animationSpec = tween(durationMillis = 150))
+        if (syncedPages === pages) {
+            val cur = pagerState.currentPage
+            if (cur + 1 < pages.size) {
+                scope.launch {
+                    pagerState.animateScrollToPage(cur + 1, animationSpec = tween(durationMillis = 150))
+                }
             }
         }
     }
@@ -1351,13 +1362,13 @@ private fun ReflowableInfiniteScrollViewport(
     var lastJumpedChapter by remember { mutableIntStateOf(uiState.currentChapterIndex) }
     var lastJumpedPara by remember { mutableIntStateOf(uiState.currentParagraphIndex) }
 
-    LaunchedEffect(uiState.currentChapterIndex, uiState.currentParagraphIndex) {
+    LaunchedEffect(uiState.currentChapterIndex, uiState.currentParagraphIndex, uiState.currentCharOffset) {
         if (abs(uiState.currentChapterIndex - lastJumpedChapter) > 0 ||
             abs(uiState.currentParagraphIndex - lastJumpedPara) > 6
         ) {
             val idx = flatItems.indexOfFirst {
                 it.chapterIndex == uiState.currentChapterIndex &&
-                    it.paragraphIndex >= uiState.currentParagraphIndex
+                    (if (uiState.currentCharOffset > 0) it.charEndInChapter > uiState.currentCharOffset else it.paragraphIndex >= uiState.currentParagraphIndex)
             }
             if (idx >= 0 && !listState.isScrollInProgress) {
                 listState.scrollToItem(idx)

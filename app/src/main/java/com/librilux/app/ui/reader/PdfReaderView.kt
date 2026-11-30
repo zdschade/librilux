@@ -98,8 +98,8 @@ fun PdfReaderView(
         }
     }
 
-    LaunchedEffect(pageCount) {
-        if (pageCount > 0) {
+    LaunchedEffect(pdfHolder, pageCount) {
+        if (pdfHolder != null && pageCount > 0) {
             onPageChanged(currentPageIndex.coerceIn(0, pageCount - 1), pageCount)
         }
     }

@@ -13,6 +13,7 @@ import com.librilux.app.domain.model.ChapterBlock
 import com.librilux.app.domain.model.ReaderSettings
 import com.librilux.app.domain.model.RichTextStyles
 import com.librilux.app.ui.reader.findWordBoundsAt
+import com.librilux.app.ui.reader.selectFresherBookProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -615,6 +616,69 @@ class Stage2ReaderTest {
 
         val thirdBounds = findWordBoundsAt(text, 17)
         assertEquals("(Test)", text.substring(thirdBounds.first, thirdBounds.second))
+    }
+
+    @Test
+    fun `findPageIndexForPosition handles charOffset in gap between consecutive pages without resetting to page 0`() {
+        val chapters = listOf(
+            BookChapter(
+                index = 0,
+                title = "Chapter 1",
+                paragraphs = List(12) { idx ->
+                    "Paragraph $idx. " + "This paragraph fills space so multiple pages are produced in chapter one. ".repeat(3)
+                }
+            )
+        )
+
+        val pages = ReaderPaginator.paginate(
+            chapters = chapters,
+            settings = ReaderSettings(fontSizeSp = 18f, bottomMarginDp = 16),
+            viewportWidthDp = 360,
+            viewportHeightDp = 500
+        )
+        assertTrue("Expected at least 3 pages", pages.size >= 3)
+
+        // Pick an offset right at the exclusive end of page 1 (which sits in the whitespace/newline gap before page 2)
+        val gapOffset = pages[1].endCharInChapter
+        assertTrue("Expected page 2 to start at or after page 1 end", pages[2].startCharInChapter >= gapOffset)
+
+        val resolved = ReaderPaginator.findPageIndexForPosition(
+            pages = pages,
+            chapterIndex = 0,
+            paragraphIndex = gapOffset,
+            charOffset = gapOffset
+        )
+        assertEquals("Offset in gap between page 1 and page 2 must resolve to page 2, not page 0", 2, resolved)
+    }
+
+    @Test
+    fun `selectFresherBookProgress picks newest lastReadAt and ignores other book IDs`() {
+        val staleLibraryBook = sampleSeriesBook(id = 42, title = "Current Title", idx = 1.0).copy(
+            currentChapter = 3,
+            currentOffset = 1200,
+            progressPercent = 25f,
+            lastReadAt = 1_000L
+        )
+        val fresherDbBook = sampleSeriesBook(id = 42, title = "Old Title", idx = 1.0).copy(
+            currentChapter = 7,
+            currentOffset = 4850,
+            progressPercent = 62f,
+            lastReadAt = 2_000L
+        )
+        val unrelatedBook = sampleSeriesBook(id = 99, title = "Other Book", idx = 2.0).copy(
+            currentChapter = 20,
+            currentOffset = 9999,
+            progressPercent = 99f,
+            lastReadAt = 9_999L
+        )
+
+        val resolved = selectFresherBookProgress(staleLibraryBook, fresherDbBook, unrelatedBook)
+        assertEquals(42L, resolved.id)
+        assertEquals("Current Title", resolved.title)
+        assertEquals(7, resolved.currentChapter)
+        assertEquals(4850, resolved.currentOffset)
+        assertEquals(62f, resolved.progressPercent, 0.01f)
+        assertEquals(2_000L, resolved.lastReadAt)
     }
 
     private fun sampleSeriesBook(id: Long, title: String, idx: Double) = BookItem(

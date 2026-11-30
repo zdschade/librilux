@@ -963,6 +963,18 @@ object ReaderPaginator {
                     (charOffset < page.endCharInChapter || page == chapterPages.last())
             }
             if (byChar >= 0) return chapterPages[byChar].globalPageIndex
+
+            // If charOffset falls in a whitespace/newline gap between consecutive pages,
+            // resolve to the page immediately following that gap rather than falling back to page 0.
+            val byNextPageAfterGap = chapterPages.indexOfFirst { page ->
+                page.startCharInChapter > charOffset
+            }
+            if (byNextPageAfterGap > 0) return chapterPages[byNextPageAfterGap].globalPageIndex
+
+            val byLastPageBefore = chapterPages.indexOfLast { page ->
+                page.startCharInChapter <= charOffset
+            }
+            if (byLastPageBefore >= 0) return chapterPages[byLastPageBefore].globalPageIndex
         }
 
         // 2. If paragraphIndex exceeds the max paragraph in this chapter, it's actually a character offset!

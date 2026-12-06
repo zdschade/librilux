@@ -20,7 +20,7 @@ jobs:
         with:
           fetch-depth: 0 # Fetch tags and history to compare against nightly tag
 
-      - name: Check if HEAD differs from last nightly
+      - name: Check if HEAD differs from last release
         id: check
         run: |
           # Always build if triggered manually
@@ -29,17 +29,28 @@ jobs:
             exit 0
           fi
 
-          NIGHTLY_COMMIT=$(git rev-parse -q --verify "refs/tags/nightly^{commit}" || echo "")
-          CURRENT_COMMIT=$(git rev-parse HEAD)
+          git fetch --tags --force
 
-          echo "Current HEAD:   $CURRENT_COMMIT"
-          echo "Nightly commit: $NIGHTLY_COMMIT"
+          CURRENT_COMMIT=$(git rev-parse HEAD)
+          NIGHTLY_COMMIT=$(git rev-parse -q --verify "refs/tags/nightly^{commit}" || echo "")
+          LATEST_RELEASE_TAG=$(git tag -l 'v*' --sort=-v:refname | head -n 1)
+          LATEST_RELEASE_COMMIT=""
+          if [ -n "$LATEST_RELEASE_TAG" ]; then
+            LATEST_RELEASE_COMMIT=$(git rev-parse -q --verify "refs/tags/${LATEST_RELEASE_TAG}^{commit}" || echo "")
+          fi
+
+          echo "Current HEAD:       $CURRENT_COMMIT"
+          echo "Nightly commit:     $NIGHTLY_COMMIT"
+          echo "Latest release tag: $LATEST_RELEASE_TAG ($LATEST_RELEASE_COMMIT)"
 
           if [ -n "$NIGHTLY_COMMIT" ] && [ "$NIGHTLY_COMMIT" = "$CURRENT_COMMIT" ]; then
             echo "No new commits since the last nightly release. Skipping build."
             echo "should_run=false" >> $GITHUB_OUTPUT
+          elif [ -n "$LATEST_RELEASE_COMMIT" ] && [ "$LATEST_RELEASE_COMMIT" = "$CURRENT_COMMIT" ]; then
+            echo "HEAD matches latest release ($LATEST_RELEASE_TAG). Skipping nightly build."
+            echo "should_run=false" >> $GITHUB_OUTPUT
           else
-            echo "New commits detected. Proceeding with nightly build."
+            echo "New commits detected since last release. Proceeding with nightly build."
             echo "should_run=true" >> $GITHUB_OUTPUT
           fi
 
@@ -80,6 +91,11 @@ jobs:
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/librilux-nightly.apk
+
+      - name: Update Nightly Tag
+        run: |
+          git tag -f nightly "${{ github.sha }}"
+          git push -f origin refs/tags/nightly
 
       - name: Publish Nightly Release
         uses: softprops/action-gh-release@v2

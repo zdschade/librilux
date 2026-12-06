@@ -17,6 +17,7 @@ This started as an experiment to see how well GenAI could do native apps with li
 - Data export/import and automatic backups.
 - StoryGraph and Goodreads progress export.
 - Point to a dedicated books folder and sync with it.
+- Stat tracking. Eg: Time read, pages read, approx words read. Tracks daily, weekly, monthly.
 
 If you don't like this EReader, feel free to fork or submit a PR. Additionally, you may want to check out these other great readers:
 - eBoox

@@ -51,33 +51,31 @@ All UI screens and components (`com.librilux.app.ui.theme`) adhere to a minimal,
 
 ## 4. Package Structure (`app/src/main/java/com/librilux/app`)
 
-- `MainActivity.kt` — Single-activity entry point managing top-level navigation between `Library`, `Reader`, `Settings`, and `OpdsCatalog`.
+- `LibriluxApplication.kt`, `MainActivity.kt` — Application entry point (checks overdue scheduled backups) and single-activity navigation between `Library`, `Reader`, `Statistics`, `Settings`, and `OpdsCatalog`.
 - `data/local/`
-  - `LibriluxDatabase.kt` — Room database (`librilux.db`).
-  - `entity/` — `BookEntity.kt`, `ShelfEntity.kt`, `BookShelfCrossRef.kt`, `BookmarkEntity.kt`, `HighlightEntity.kt`, `IgnoredFileEntity.kt`.
-  - `dao/` — `BookDao.kt`, `ShelfDao.kt`, `ReaderDataDao.kt`.
-  - `AppPreferences.kt` — Lightweight `SharedPreferences` wrapper with `StateFlow` emissions for library directory URI, theme mode, view mode, sort options, and future integration configs.
+  - `LibriluxDatabase.kt` — Room database (`librilux.db`, schema version 2).
+  - `entity/` — `Entities.kt` (`BookEntity`, `ShelfEntity`, `BookShelfCrossRef`, `BookmarkEntity`, `HighlightEntity`, `ArchivedProgressEntity`, `IgnoredFileEntity`), `ReadingStatsBucketEntity.kt`, `BookCompletionEntity.kt`.
+  - `dao/` — `BookDao.kt`, `ShelfDao.kt`, `ReaderDataDao.kt`, `ReadingStatsDao.kt`.
+  - `AppPreferences.kt` — Lightweight `SharedPreferences` wrapper with `StateFlow` emissions for library directory URI, theme mode, view mode, sort options, reader settings, and integration configs.
 - `data/parser/`
-  - `BookMetadataParser.kt` — Unified dispatcher that extracts title, author, series name, series index, release date, cover bytes, and format from any supported file stream/descriptor.
-  - `EpubMetadataParser.kt` — Parses `META-INF/container.xml` and OPF package documents (`dc:title`, `dc:creator`, `dc:date`, `calibre:series`, `calibre:series_index`, EPUB3 `belongs-to-collection`, and cover image entry).
-  - `MobiAzwMetadataParser.kt` — Parses PalmDB header, MOBI header, and EXTH records (Record types `100` author, `105` subject, `106` pub date, `201` cover offset, `503` updated title, Calibre series tags) and detects KF8 (`AZW3`) vs PalmDOC (`MOBI`/`AZW`). Also flags DRM-encrypted books cleanly.
-  - `PdfMetadataParser.kt` — Uses `PdfRenderer` to render page 1 as cover and inspects PDF `/Info` dictionary for Title/Author/CreationDate.
-  - `TextHtmlMetadataParser.kt` — Extracts `<title>`, `<meta name="author">`, or first-line heuristics for `.txt` and `.html`/`.htm`.
+  - `BookMetadataParser.kt` & `SeriesHeuristics.kt` — Unified dispatcher and heuristics for title, author, series name/index, release date, cover bytes, and format.
+  - `BookContentParser.kt` — Chapter/TOC/text extractor for reflowable formats (`EPUB`, `MOBI`, `AZW`/`AZW3`, `TXT`, `HTML`).
+  - `EpubMetadataParser.kt`, `MobiAzwMetadataParser.kt`, `PdfMetadataParser.kt`, `TextHtmlMetadataParser.kt` — Format-specific parsers.
 - `data/storage/`
-  - `LibraryStorageManager.kt` — Handles recursive SAF directory scanning, SHA-256 hashing, copying imported files into `<LibraryRoot>/<Author>/<Title>/`, saving `cover.jpg`, and deleting files when requested.
-  - `CoverBitmapCache.kt` — Memory `LruCache<String, Bitmap>` for jank-free scrolling in Grid and List views.
-- `domain/model/`
-  - `Models.kt` — Domain models (`BookFormat`, `BookItem`, `SeriesGroup`, `Shelf`, `SortField`, `SortOrder`, `LibraryViewMode`, `RemoveBookOptions`).
+  - `LibraryStorageManager.kt` — Handles recursive SAF directory scanning, SHA-256 hashing, copying imported files into `<LibraryRoot>/<Author>/<Title>/`, saving `.covers/<fileHash>.jpg`, and deleting files when requested.
+  - `CoverBitmapCache.kt`, `EpubImageCache.kt`, `RecentBookCache.kt` — In-memory caches and recent book preloading.
+- `domain/`
+  - `LibraryOrganizer.kt`, `ReaderPaginator.kt` — Library filtering/sorting/grouping and `TextMeasurer`-based pagination.
+  - `model/` — `Models.kt`, `ReaderModels.kt`.
+  - `stats/` — `ReadingSessionTracker.kt`, `ReadingStatsModels.kt`.
 - `ui/theme/`
   - `Color.kt`, `Type.kt`, `Theme.kt`, `IndustrialComponents.kt` — Reusable Teenage Engineering / Nothing style UI primitives.
 - `ui/library/`
-  - `LibraryViewModel.kt` — Reactive state management combining books, shelves, search query, sort options, series grouping, folder sync progress, and metadata editing.
-  - `LibraryScreen.kt` — Main library screen, series drill-down modal/view, shelf management dialogs, book details & metadata editor bottom sheet, and remove confirmation modal.
+  - `LibraryViewModel.kt`, `LibraryScreen.kt`, `LibraryCardsAndRows.kt`, `LibraryDialogsAndSheets.kt` — Library grid/list views, series drill-down, shelf management, metadata editor, and remove confirmation modal.
 - `ui/reader/`
-  - `ReaderViewModel.kt` — Manages reflowable/PDF book loading, dynamic pagination (`ReaderPaginator`), progress persistence, bookmarks, highlights, full-text search, and next-in-series resolution.
-  - `ReaderScreen.kt` — Reflowable Paged (`HorizontalPager`) and Infinite Scroll (`LazyColumn`) viewports, inline highlight & search rendering, and collapsible top/bottom HUD.
-  - `ReaderOverlaysAndModals.kt` — In-reader typography & theme settings sheet, TOC/Bookmarks/Highlights modal, In-book Search modal, Highlight & Note creation dialog, and Seamless Series Reading completion banner.
-  - `PdfReaderView.kt` — Native `PdfRenderer` viewer with pinch-to-zoom, paged & infinite scroll modes, and optional dark mode page inversion.
+  - `ReaderViewModel.kt`, `ReaderScreen.kt`, `ReaderOverlaysAndModals.kt`, `PdfReaderView.kt` — Reflowable & PDF reading viewports, typography HUD, TOC/Bookmarks/Highlights/Search modals, and Seamless Series Reading.
+- `ui/stats/`
+  - `StatisticsViewModel.kt`, `StatisticsScreen.kt`, `StatsCharts.kt` — Reading statistics dashboard, calendar/contribution heatmaps, and streaks.
 - `data/backup/` & `ui/settings/`
   - `BackupModels.kt`, `BackupManager.kt`, `BackupScheduler.kt` — `.librilux.json` export/import (Smart Merge & Overwrite) and `JobScheduler` background automatic backups.
   - `SettingsViewModel.kt`, `SettingsScreen.kt` — Whole-app settings screen covering Startup & Appearance, Library Storage & Display, Backup & Restore, Reader Defaults, and Integrations configuration.

@@ -14,3 +14,7 @@ app/build/
 # Keystore files
 *.jks
 *.keystore
+
+# Local AI/editor tool state
+.gemini/
+.impeccable/

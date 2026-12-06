@@ -3,6 +3,7 @@ package com.librilux.app.data.backup
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.librilux.app.BuildConfig
 import com.librilux.app.data.local.AppPreferences
 import com.librilux.app.data.local.LibriluxDatabase
 import com.librilux.app.data.local.entity.ArchivedProgressEntity
@@ -177,7 +178,7 @@ class BackupManager(
 
         LibriluxBackupPayload(
             schemaVersion = 2,
-            appVersion = "0.4.0",
+            appVersion = BuildConfig.VERSION_NAME,
             exportedAt = System.currentTimeMillis(),
             preferences = prefsRecord,
             shelves = shelfRecords,

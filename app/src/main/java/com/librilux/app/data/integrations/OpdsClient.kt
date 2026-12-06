@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
 import android.util.Xml
+import com.librilux.app.BuildConfig
 import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.domain.model.BookFormat
 import kotlinx.coroutines.Dispatchers
@@ -716,7 +717,7 @@ object OpdsClient {
                 connectTimeout = 12_000
                 readTimeout = 20_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Librilux/0.4 (Android; OPDS)")
+                setRequestProperty("User-Agent", "Librilux/${BuildConfig.VERSION_NAME} (Android; OPDS)")
                 setRequestProperty(
                     "Accept",
                     "application/atom+xml, application/opds+json, application/xml, text/xml, */*;q=0.8"

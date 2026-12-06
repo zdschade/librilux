@@ -36,7 +36,7 @@ enum class BackupImportMode(val label: String, val description: String) {
 @Serializable
 data class LibriluxBackupPayload(
     val schemaVersion: Int = 2,
-    val appVersion: String = "0.4.0",
+    val appVersion: String = "1.0.0",
     val exportedAt: Long = System.currentTimeMillis(),
     val preferences: BackupPreferencesRecord? = null,
     val shelves: List<BackupShelfRecord> = emptyList(),

@@ -2,6 +2,7 @@ package com.librilux.app.data.integrations
 
 import android.content.Context
 import android.net.Uri
+import com.librilux.app.BuildConfig
 import com.librilux.app.data.local.AppPreferences
 import com.librilux.app.data.local.LibriluxDatabase
 import com.librilux.app.data.local.entity.ArchivedProgressEntity
@@ -288,7 +289,7 @@ class ShelfMarkAndTrackersManager(
             readTimeout = 15_000
             instanceFollowRedirects = true
             setRequestProperty("Accept", "application/json, text/html, */*")
-            setRequestProperty("User-Agent", "Librilux/0.4 (Android; ShelfMark)")
+            setRequestProperty("User-Agent", "Librilux/${BuildConfig.VERSION_NAME} (Android; ShelfMark)")
             if (apiKeyOrCredentials.isNotEmpty()) {
                 if (apiKeyOrCredentials.contains(':')) {
                     val encodedBasic = Base64.encodeToString(

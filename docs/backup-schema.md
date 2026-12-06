@@ -13,7 +13,7 @@ Current exported `schemaVersion`: **`2`** (fully backwards-compatible with `sche
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `schemaVersion` | `Int` | `2` | Backup format version (`1` = pre-statistics, `2` = includes reading statistics). |
-| `appVersion` | `String` | `"0.4.0"` | Librilux version that generated the backup. |
+| `appVersion` | `String` | `"1.0.0"` | Librilux version that generated the backup. |
 | `exportedAt` | `Long` | `now` | UTC epoch millis when the backup was created. |
 | `preferences` | `BackupPreferencesRecord?` | `null` | App theme, library display defaults, and `ReaderSettings`. |
 | `shelves` | `List<BackupShelfRecord>` | `[]` | Custom user shelves. |
@@ -154,7 +154,7 @@ Unmatched books from the backup are saved into `archived_progress` so if those f
 ```json
 {
   "schemaVersion": 2,
-  "appVersion": "0.4.0",
+  "appVersion": "1.0.0",
   "exportedAt": 1795615200000,
   "preferences": {
     "isDarkMode": true,

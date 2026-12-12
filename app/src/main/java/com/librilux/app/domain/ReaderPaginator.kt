@@ -1007,6 +1007,60 @@ object ReaderPaginator {
     }
 
     /**
+     * Resolves the exact [ReaderPage] index where a highlight is actually rendered, matching
+     * the half-open `[charStartInChapter, charEndInChapter)` paragraph overlap logic used by
+     * the reader renderer so boundary highlights, leading whitespace, title-only pages, and
+     * image-only pages never land on the previous or next page.
+     */
+    fun findPageIndexForHighlight(
+        pages: List<ReaderPage>,
+        chapterIndex: Int,
+        startOffset: Int,
+        endOffset: Int,
+        selectedText: String
+    ): Int {
+        if (pages.isEmpty()) return 0
+        val chapterPages = pages.filter { it.chapterIndex == chapterIndex }
+        if (chapterPages.isEmpty()) return pages.firstOrNull()?.globalPageIndex ?: 0
+
+        if (endOffset > startOffset) {
+            val byParaOverlap = chapterPages.firstOrNull { page ->
+                page.paragraphs.any { para ->
+                    !para.isChapterTitle &&
+                        !para.isImage &&
+                        para.charEndInChapter > para.charStartInChapter &&
+                        max(startOffset, para.charStartInChapter) < min(endOffset, para.charEndInChapter)
+                }
+            }
+            if (byParaOverlap != null) return byParaOverlap.globalPageIndex
+        }
+
+        val needle = selectedText
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.length >= 2 }
+            ?.take(30)
+            ?: selectedText.trim().take(30)
+        if (needle.length >= 2) {
+            val byTextMatch = chapterPages.firstOrNull { page ->
+                page.paragraphs.any { para ->
+                    !para.isChapterTitle &&
+                        !para.isImage &&
+                        para.text.contains(needle, ignoreCase = true)
+                }
+            }
+            if (byTextMatch != null) return byTextMatch.globalPageIndex
+        }
+
+        return findPageIndexForPosition(
+            pages = pages,
+            chapterIndex = chapterIndex,
+            paragraphIndex = startOffset,
+            charOffset = startOffset
+        )
+    }
+
+    /**
      * Builds the full concatenated text of a [BookChapter] (with `\n` between blocks) so that
      * character offsets `charStartInChapter..charEndInChapter` map 1:1 across page boundaries.
      */
@@ -1063,7 +1117,8 @@ object ReaderPaginator {
                             chapterTitle = chapter.title,
                             paragraphIndex = pIdx,
                             snippet = snippet,
-                            matchQuery = cleanQuery
+                            matchQuery = cleanQuery,
+                            matchOffsetInParagraph = matchIdx
                         )
                     )
                     if (results.size >= maxResults) return results

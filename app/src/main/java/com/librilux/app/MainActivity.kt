@@ -28,7 +28,7 @@ import com.librilux.app.ui.theme.LibriluxTheme
 private sealed interface AppDestination {
     data object Library : AppDestination
     data class Reader(val bookId: Long) : AppDestination
-    data object Statistics : AppDestination
+    data class Statistics(val returnToBookId: Long? = null) : AppDestination
     data object Settings : AppDestination
     data object OpdsCatalog : AppDestination
 }
@@ -78,6 +78,10 @@ class MainActivity : ComponentActivity() {
                             readerViewModel.onExitReaderToLibrary()
                             destination = AppDestination.Library
                         },
+                        onOpenStats = {
+                            val currentBookId = readerState.book?.id ?: (destination as? AppDestination.Reader)?.bookId
+                            destination = AppDestination.Statistics(returnToBookId = currentBookId)
+                        },
                         onOpenNextBookInSeries = { nextBook ->
                             val currentLibraryState = libraryViewModel.uiState.value
                             val allKnown = (currentLibraryState.displayedBooks +
@@ -117,7 +121,7 @@ class MainActivity : ComponentActivity() {
                                         destination = AppDestination.Reader(book.id)
                                     },
                                     onOpenStatistics = {
-                                        destination = AppDestination.Statistics
+                                        destination = AppDestination.Statistics()
                                     },
                                     onOpenSettings = {
                                         destination = AppDestination.Settings
@@ -129,12 +133,19 @@ class MainActivity : ComponentActivity() {
                             }
 
                             is AppDestination.Statistics -> {
+                                val statsDest = destination as AppDestination.Statistics
                                 val statsState by statisticsViewModel.uiState.collectAsState()
                                 StatisticsScreen(
                                     uiState = statsState,
                                     viewModel = statisticsViewModel,
+                                    backLabel = if (statsDest.returnToBookId != null) "← Reader" else "← Library",
                                     onBackToLibrary = {
-                                        destination = AppDestination.Library
+                                        val returnBookId = statsDest.returnToBookId
+                                        destination = if (returnBookId != null) {
+                                            AppDestination.Reader(returnBookId)
+                                        } else {
+                                            AppDestination.Library
+                                        }
                                     }
                                 )
                             }

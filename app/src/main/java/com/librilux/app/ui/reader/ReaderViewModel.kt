@@ -70,6 +70,8 @@ data class ReaderUiState(
     val nextBookInSeries: BookItem? = null,
     val showSeriesCompletionPrompt: Boolean = false,
     val returnTarget: ReaderReturnTarget? = null,
+    /** Average reading speed in words per minute derived from reading stats (defaults to 230 WPM). */
+    val avgReadingWpm: Int = 230,
     /**
      * [PaginationLayoutKey] the current [pages] were measured for. `null` until the first
      * pagination pass finishes, so the Reader can avoid painting text with a stale layout.
@@ -91,6 +93,32 @@ data class ReaderUiState(
             val page = pages.getOrNull(currentPageIndex) ?: return null
             if (page.totalPagesInChapter <= 0) return null
             return (page.totalPagesInChapter - page.pageInChapter).coerceAtLeast(0)
+        }
+
+    /**
+     * Estimated reading time remaining in the current chapter based on remaining words and
+     * the user's average WPM from reading statistics.
+     */
+    val estimatedChapterTimeLeftLabel: String?
+        get() {
+            if (book?.format == BookFormat.PDF) return null
+            val current = pages.getOrNull(currentPageIndex) ?: return null
+            val wpm = avgReadingWpm.coerceAtLeast(80)
+            var remainingWords = 0
+            for (i in currentPageIndex until pages.size) {
+                val p = pages[i]
+                if (p.chapterIndex != current.chapterIndex) break
+                remainingWords += ReadingSessionTracker.countWordsInPage(p)
+            }
+            if (remainingWords <= 0) return null
+            val minutes = kotlin.math.ceil(remainingWords.toDouble() / wpm.toDouble()).toInt().coerceAtLeast(1)
+            return if (minutes >= 60) {
+                val hrs = minutes / 60
+                val remMins = minutes % 60
+                if (remMins > 0) "~${hrs}h ${remMins}m" else "~${hrs}h"
+            } else {
+                "~${minutes}m"
+            }
         }
 
     val isCurrentPositionBookmarked: Boolean
@@ -118,6 +146,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private var progressPersistJob: Job? = null
     private var paginationJob: Job? = null
     private var statsTickJob: Job? = null
+    private var searchJob: Job? = null
 
     // Dedicated IO scope for flushing final reading progress so writes finish even if
     // the Activity is backgrounded or viewModelScope is cancelled.
@@ -194,6 +223,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             preferences.readerSettings.collectLatest { newSettings ->
                 _uiState.update { it.copy(settings = newSettings) }
+            }
+        }
+        viewModelScope.launch {
+            readingStatsDao.observeReadingSpeedTotals().collectLatest { totals ->
+                val computedWpm = if (totals.totalReadingTimeMs >= 60_000L && totals.totalWordsRead >= 100L) {
+                    val minutes = totals.totalReadingTimeMs / 60_000.0
+                    kotlin.math.round(totals.totalWordsRead / minutes).toInt().coerceIn(80, 800)
+                } else {
+                    230
+                }
+                _uiState.update { it.copy(avgReadingWpm = computedWpm) }
             }
         }
     }
@@ -414,7 +454,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     bookmarks = if (existingState.book?.fileHash == resolvedBook.fileHash) existingState.bookmarks else emptyList(),
                     highlights = if (existingState.book?.fileHash == resolvedBook.fileHash) existingState.highlights else emptyList(),
                     nextBookInSeries = nextInSeries,
-                    showSeriesCompletionPrompt = false
+                    showSeriesCompletionPrompt = false,
+                    avgReadingWpm = existingState.avgReadingWpm
                 )
             }
 
@@ -433,7 +474,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     currentCharOffset = resolvedBook.currentOffset.coerceAtLeast(0),
                     progressPercent = resolvedBook.progressPercent,
                     nextBookInSeries = nextInSeries,
-                    showSeriesCompletionPrompt = false
+                    showSeriesCompletionPrompt = false,
+                    avgReadingWpm = existingState.avgReadingWpm
                 )
             }
         }
@@ -905,30 +947,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val priorChapter = state.currentChapterIndex
         val priorPara = state.currentParagraphIndex
 
-        val byCharOffset = if (highlight.endOffset > highlight.startOffset) {
-            pages.indexOfFirst { page ->
-                page.chapterIndex == highlight.chapterIndex &&
-                    highlight.startOffset in page.startCharInChapter..page.endCharInChapter
-            }
-        } else -1
-
-        val byTextMatch = if (byCharOffset < 0) {
-            pages.indexOfFirst { page ->
-                page.chapterIndex == highlight.chapterIndex &&
-                    page.paragraphs.any { it.text.contains(highlight.selectedText.take(30), ignoreCase = true) }
-            }
-        } else -1
-
-        val targetPage = when {
-            byCharOffset >= 0 -> byCharOffset
-            byTextMatch >= 0 -> byTextMatch
-            else -> ReaderPaginator.findPageIndexForPosition(
-                pages = pages,
-                chapterIndex = highlight.chapterIndex,
-                paragraphIndex = highlight.startOffset,
-                charOffset = highlight.startOffset
-            )
-        }
+        val targetPage = ReaderPaginator.findPageIndexForHighlight(
+            pages = pages,
+            chapterIndex = highlight.chapterIndex,
+            startOffset = highlight.startOffset,
+            endOffset = highlight.endOffset,
+            selectedText = highlight.selectedText
+        )
 
         if (targetPage >= 0 && targetPage != priorPageIndex) {
             _uiState.update {
@@ -1104,6 +1129,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     // --- In-Book Search ---
 
     fun updateSearchQuery(query: String) {
+        searchJob?.cancel()
         _uiState.update { it.copy(searchQuery = query) }
         val chapters = _uiState.value.chapters
         if (query.trim().length < 2 || chapters.isEmpty()) {
@@ -1111,11 +1137,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
+            delay(150L)
             val matches = withContext(Dispatchers.Default) {
                 ReaderPaginator.searchInChapters(chapters, query)
             }
-            _uiState.update { it.copy(searchResults = matches) }
+            if (_uiState.value.searchQuery == query) {
+                _uiState.update { it.copy(searchResults = matches) }
+            }
         }
     }
 

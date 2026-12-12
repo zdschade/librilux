@@ -8,9 +8,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.librilux.app.domain.stats.BookPeriodBreakdown
+import com.librilux.app.domain.stats.DayAverageMode
 import com.librilux.app.domain.stats.HeatmapCell
 import com.librilux.app.domain.stats.ReadingStatsAggregator
 import com.librilux.app.domain.stats.StatsChartType
@@ -63,7 +66,8 @@ import java.util.Locale
 fun StatisticsScreen(
     uiState: StatisticsUiState,
     viewModel: StatisticsViewModel,
-    onBackToLibrary: () -> Unit
+    onBackToLibrary: () -> Unit,
+    backLabel: String = "← Library"
 ) {
     val colors = LibriluxTheme.colors
     BackHandler(onBack = onBackToLibrary)
@@ -79,6 +83,7 @@ fun StatisticsScreen(
     }
 
     val scrubbedPoint = scrubbedIndex?.let { idx -> uiState.chartPoints.getOrNull(idx) }
+    val scrubbedAveragePoint = scrubbedIndex?.let { idx -> uiState.averageChartPoints.getOrNull(idx) }
 
     val periodTotalFormatted = remember(uiState.selectedMetric, uiState.summary) {
         when (uiState.selectedMetric) {
@@ -107,7 +112,7 @@ fun StatisticsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IndustrialButton(
-                text = "← Library",
+                text = backLabel,
                 onClick = onBackToLibrary,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
             )
@@ -277,7 +282,13 @@ fun StatisticsScreen(
                             else -> periodTotalFormatted
                         }
                         val readoutContext = when {
-                            scrubbedPoint != null -> scrubbedPoint.fullLabel
+                            scrubbedPoint != null -> {
+                                if (scrubbedAveragePoint != null) {
+                                    "${scrubbedPoint.fullLabel} • AVG ${scrubbedAveragePoint.formattedValue}"
+                                } else {
+                                    scrubbedPoint.fullLabel
+                                }
+                            }
                             selectedHeatmapCell != null -> formatHeatmapDateLabel(selectedHeatmapCell!!.date)
                             else -> if (uiState.chartType == StatsChartType.HEATMAP) {
                                 "Tap any day to inspect"
@@ -369,11 +380,70 @@ fun StatisticsScreen(
                 } else {
                     InteractiveStatsChart(
                         points = uiState.chartPoints,
+                        averagePoints = uiState.averageChartPoints,
                         metric = uiState.selectedMetric,
                         chartType = uiState.chartType,
                         scrubbedIndex = scrubbedIndex,
                         onScrubChanged = { scrubbedIndex = it }
                     )
+
+                    if (uiState.period == StatsPeriod.DAY) {
+                        val weekdayLabel = remember(uiState.anchorDate) {
+                            "AVG " + uiState.anchorDate.dayOfWeek
+                                .getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                                .uppercase(Locale.getDefault())
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "AVERAGE OVERLAY",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp
+                                ),
+                                color = colors.inkMuted
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                                    .background(colors.background, RoundedCornerShape(2.dp))
+                            ) {
+                                DayAverageMode.entries.forEachIndexed { idx, mode ->
+                                    val selected = uiState.dayAverageMode == mode
+                                    if (idx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .height(24.dp)
+                                                .background(colors.gridLine)
+                                        )
+                                    }
+                                    val chipLabel = if (mode == DayAverageMode.ALL_DAYS) "ALL DAYS" else weekdayLabel
+                                    Box(
+                                        modifier = Modifier
+                                            .height(24.dp)
+                                            .background(if (selected) colors.inkPrimary else colors.background)
+                                            .clickable { viewModel.selectDayAverageMode(mode) }
+                                            .padding(horizontal = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = chipLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 9.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (selected) colors.background else colors.inkMuted
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -416,7 +486,9 @@ fun StatisticsScreen(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SummaryMetricTile(
@@ -425,14 +497,18 @@ fun StatisticsScreen(
                         sublabel = "All-time: ${uiState.allTimeBooksFinished}",
                         selected = uiState.selectedMetric == StatsMetric.BOOKS,
                         onClick = { viewModel.selectMetric(StatsMetric.BOOKS) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
                     )
                     SummaryMetricTile(
                         label = "WORDS HIGHLIGHTED",
                         value = String.format(Locale.US, "%,d", uiState.summary.wordsHighlighted),
                         selected = uiState.selectedMetric == StatsMetric.HIGHLIGHTS,
                         onClick = { viewModel.selectMetric(StatsMetric.HIGHLIGHTS) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
                     )
                 }
             }

@@ -212,6 +212,7 @@ fun ReaderScreen(
     uiState: ReaderUiState,
     viewModel: ReaderViewModel,
     onBackToLibrary: () -> Unit,
+    onOpenStats: () -> Unit,
     onOpenNextBookInSeries: (BookItem) -> Unit
 ) {
     val handleBack = {
@@ -231,6 +232,7 @@ fun ReaderScreen(
     var showSearchModal by remember { mutableStateOf(false) }
     var pendingHighlightSelection by remember { mutableStateOf<PendingHighlightSelection?>(null) }
     var activeManagedHighlight by remember { mutableStateOf<HighlightEntity?>(null) }
+    var fullscreenImageEntryPath by remember { mutableStateOf<String?>(null) }
 
     // The "return to page" prompt is a convenience, not a modal: it retires itself after a
     // minute so it never lingers over the text.
@@ -251,7 +253,8 @@ fun ReaderScreen(
         showNavModal,
         showSearchModal,
         pendingHighlightSelection != null,
-        activeManagedHighlight != null
+        activeManagedHighlight != null,
+        fullscreenImageEntryPath != null
     ) {
         val window = (view.context as? Activity)?.window
         val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
@@ -520,7 +523,8 @@ fun ReaderScreen(
                                 onPageChanged = viewModel::onPageChanged,
                                 onToggleHud = { showHud = !showHud },
                                 onSelectTextForHighlight = { selection -> pendingHighlightSelection = selection },
-                                onTapExistingHighlight = { hl -> activeManagedHighlight = hl }
+                                onTapExistingHighlight = { hl -> activeManagedHighlight = hl },
+                                onOpenImageFullscreen = { entryPath -> fullscreenImageEntryPath = entryPath }
                             )
                         }
 
@@ -538,6 +542,7 @@ fun ReaderScreen(
                                 onToggleHud = { showHud = !showHud },
                                 onSelectTextForHighlight = { selection -> pendingHighlightSelection = selection },
                                 onTapExistingHighlight = { hl -> activeManagedHighlight = hl },
+                                onOpenImageFullscreen = { entryPath -> fullscreenImageEntryPath = entryPath },
                                 onOpenNextBook = onOpenNextBookInSeries,
                                 onDismissSeriesPrompt = viewModel::dismissSeriesCompletionPrompt
                             )
@@ -570,19 +575,7 @@ fun ReaderScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             val pagesLeftInChapter = uiState.pagesLeftInChapter
-                            if (pagesLeftInChapter != null) {
-                                Text(
-                                    text = when (pagesLeftInChapter) {
-                                        0 -> "last page"
-                                        1 -> "1 page left"
-                                        else -> "$pagesLeftInChapter pages left"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.mutedInk,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(start = 8.dp, end = 10.dp)
-                                )
-                            }
+                            val timeLeftLabel = uiState.estimatedChapterTimeLeftLabel
                             val pageLabel = if (book.format == BookFormat.PDF) {
                                 "${uiState.currentPageIndex + 1}/${uiState.pdfPageCount} • ${uiState.progressPercent.roundToInt()}%"
                             } else if (settings.scrollMode == ReaderScrollMode.PAGED && uiState.pages.isNotEmpty()) {
@@ -590,10 +583,29 @@ fun ReaderScreen(
                             } else {
                                 "${uiState.progressPercent.roundToInt()}%"
                             }
+                            val footerRightText = buildString {
+                                if (timeLeftLabel != null) {
+                                    append(timeLeftLabel)
+                                    append(" • ")
+                                }
+                                if (pagesLeftInChapter != null) {
+                                    append(
+                                        when (pagesLeftInChapter) {
+                                            0 -> "last page"
+                                            1 -> "1 page left"
+                                            else -> "$pagesLeftInChapter pages left"
+                                        }
+                                    )
+                                    append(" • ")
+                                }
+                                append(pageLabel)
+                            }
                             Text(
-                                text = pageLabel,
+                                text = footerRightText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = palette.mutedInk
+                                color = palette.mutedInk,
+                                maxLines = 1,
+                                modifier = Modifier.padding(start = 8.dp)
                             )
                         }
                         IndustrialProgressBar(
@@ -657,6 +669,7 @@ fun ReaderScreen(
                         isPdf = book.format == BookFormat.PDF,
                         palette = palette,
                         onBack = handleBack,
+                        onOpenStats = onOpenStats,
                         onToggleBookmark = { viewModel.toggleBookmarkAtCurrentPosition() },
                         onOpenSearch = { showSearchModal = true },
                         onOpenContents = {
@@ -798,6 +811,15 @@ fun ReaderScreen(
                 }
             )
         }
+
+        val imagePath = fullscreenImageEntryPath
+        if (imagePath != null && book != null) {
+            FullscreenImageViewerDialog(
+                epubUriString = book.fileUri,
+                entryPath = imagePath,
+                onDismiss = { fullscreenImageEntryPath = null }
+            )
+        }
     }
 }
 
@@ -823,7 +845,8 @@ private fun ReflowablePagedViewport(
     onPageChanged: (Int) -> Unit,
     onToggleHud: () -> Unit,
     onSelectTextForHighlight: (PendingHighlightSelection) -> Unit,
-    onTapExistingHighlight: (HighlightEntity) -> Unit
+    onTapExistingHighlight: (HighlightEntity) -> Unit,
+    onOpenImageFullscreen: (String) -> Unit
 ) {
     val pages = uiState.pages
     if (pages.isEmpty()) return
@@ -1106,7 +1129,8 @@ private fun ReflowablePagedViewport(
                                     normX > 0.72f -> turnToNextPage()
                                     else -> onToggleHud()
                                 }
-                            }
+                            },
+                            onOpenFullscreen = onOpenImageFullscreen
                         )
                     }
 
@@ -1297,6 +1321,7 @@ private fun ReflowableInfiniteScrollViewport(
     onToggleHud: () -> Unit,
     onSelectTextForHighlight: (PendingHighlightSelection) -> Unit,
     onTapExistingHighlight: (HighlightEntity) -> Unit,
+    onOpenImageFullscreen: (String) -> Unit,
     onOpenNextBook: (BookItem) -> Unit,
     onDismissSeriesPrompt: () -> Unit
 ) {
@@ -1423,7 +1448,8 @@ private fun ReflowableInfiniteScrollViewport(
                         intrinsicHeight = para.imageIntrinsicHeight,
                         maxHeightDp = viewportHeightDp * 0.55f,
                         palette = palette,
-                        onTapZone = { onToggleHud() }
+                        onTapZone = { onToggleHud() },
+                        onOpenFullscreen = onOpenImageFullscreen
                     )
                 }
 
@@ -1597,7 +1623,8 @@ private fun EpubEmbeddedImage(
     intrinsicHeight: Int = 0,
     maxHeightDp: Dp,
     palette: ReaderSurfacePalette,
-    onTapZone: (normalizedX: Float) -> Unit
+    onTapZone: (normalizedX: Float) -> Unit,
+    onOpenFullscreen: (entryPath: String) -> Unit
 ) {
     val context = LocalContext.current
     var bitmap by remember(epubUriString, entryPath) {
@@ -1632,10 +1659,14 @@ private fun EpubEmbeddedImage(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(entryPath) {
+            .pointerInput(entryPath, isWideDivider, isSmallOrnament) {
                 detectTapGestures { tapPos ->
-                    val normX = if (size.width > 0) tapPos.x / size.width.toFloat() else 0.5f
-                    onTapZone(normX)
+                    if (!isWideDivider && !isSmallOrnament && entryPath.isNotBlank()) {
+                        onOpenFullscreen(entryPath)
+                    } else {
+                        val normX = if (size.width > 0) tapPos.x / size.width.toFloat() else 0.5f
+                        onTapZone(normX)
+                    }
                 }
             },
         contentAlignment = Alignment.Center
@@ -1730,6 +1761,7 @@ private fun ReaderTopHudBar(
     isPdf: Boolean,
     palette: ReaderSurfacePalette,
     onBack: () -> Unit,
+    onOpenStats: () -> Unit,
     onToggleBookmark: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenContents: () -> Unit,
@@ -1757,7 +1789,11 @@ private fun ReaderTopHudBar(
                     onClick = onBack,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 )
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpenStats)
+                ) {
                     Text(
                         text = bookTitle,
                         style = MaterialTheme.typography.titleMedium,

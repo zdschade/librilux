@@ -7,6 +7,7 @@ import com.librilux.app.data.local.AppPreferences
 import com.librilux.app.data.local.LibriluxDatabase
 import com.librilux.app.domain.stats.BookPeriodBreakdown
 import com.librilux.app.domain.stats.ChartDataPoint
+import com.librilux.app.domain.stats.DayAverageMode
 import com.librilux.app.domain.stats.HeatmapCell
 import com.librilux.app.domain.stats.PeriodSummary
 import com.librilux.app.domain.stats.ReadingStatsAggregator
@@ -32,8 +33,10 @@ data class StatisticsUiState(
     val isCurrentPeriod: Boolean = true,
     val selectedMetric: StatsMetric = StatsMetric.TIME,
     val chartType: StatsChartType = StatsChartType.LINE,
+    val dayAverageMode: DayAverageMode = DayAverageMode.ALL_DAYS,
     val availableChartTypes: List<StatsChartType> = listOf(StatsChartType.LINE, StatsChartType.BAR),
     val chartPoints: List<ChartDataPoint> = emptyList(),
+    val averageChartPoints: List<ChartDataPoint> = emptyList(),
     val heatmapCells: List<HeatmapCell> = emptyList(),
     val summary: PeriodSummary = PeriodSummary(),
     val streaks: StreakInfo = StreakInfo(),
@@ -53,6 +56,7 @@ class StatisticsViewModel(application: Application) : AndroidViewModel(applicati
     private val _anchorDate = MutableStateFlow(LocalDate.now())
     private val _metric = MutableStateFlow(StatsMetric.TIME)
     private val _chartType = MutableStateFlow(preferences.statsChartType.value)
+    private val _dayAverageMode = MutableStateFlow(DayAverageMode.ALL_DAYS)
 
     private val rangeFlow = combine(_period, _anchorDate) { period, anchor ->
         period to anchor
@@ -68,6 +72,13 @@ class StatisticsViewModel(application: Application) : AndroidViewModel(applicati
         statsDao.observeCompletionsInRange(start.toEpochDay(), end.toEpochDay())
     }
 
+    private val allHistoryFlow = combine(
+        statsDao.observeAllBuckets(),
+        statsDao.observeAllCompletions()
+    ) { allBuckets, allCompletions ->
+        allBuckets to allCompletions
+    }
+
     private val activeDaysFlow = statsDao.observeActiveReadingEpochDays()
     private val allBooksFlow = bookDao.observeAllBooksWithShelves()
     private val allCompletionsCountFlow = statsDao.observeTotalCompletionCount()
@@ -76,22 +87,25 @@ class StatisticsViewModel(application: Application) : AndroidViewModel(applicati
         val period: StatsPeriod,
         val anchorDate: LocalDate,
         val metric: StatsMetric,
-        val chartType: StatsChartType
+        val chartType: StatsChartType,
+        val dayAverageMode: DayAverageMode
     )
 
-    private val inputsFlow = combine(_period, _anchorDate, _metric, _chartType) { p, a, m, c ->
-        QueryInputs(p, a, m, c)
+    private val inputsFlow = combine(_period, _anchorDate, _metric, _chartType, _dayAverageMode) { p, a, m, c, d ->
+        QueryInputs(p, a, m, c, d)
     }
 
     val uiState: StateFlow<StatisticsUiState> = combine(
         inputsFlow,
         bucketsFlow,
         completionsFlow,
-        activeDaysFlow,
-        combine(allBooksFlow, allCompletionsCountFlow) { books, completionEvents ->
-            maxOf(books.count { it.book.isFinished }, completionEvents)
+        allHistoryFlow,
+        combine(activeDaysFlow, allBooksFlow, allCompletionsCountFlow) { activeDays, books, completionEvents ->
+            activeDays to maxOf(books.count { it.book.isFinished }, completionEvents)
         }
-    ) { inputs, buckets, completions, activeDays, allTimeFinished ->
+    ) { inputs, buckets, completions, allHistory, activeAndFinished ->
+        val (allBuckets, allCompletions) = allHistory
+        val (activeDays, allTimeFinished) = activeAndFinished
         val locale = Locale.getDefault()
         val today = LocalDate.now()
         val availableCharts = when (inputs.period) {
@@ -116,6 +130,21 @@ class StatisticsViewModel(application: Application) : AndroidViewModel(applicati
             completions = completions,
             locale = locale
         )
+
+        val averageChartPoints = if (effectiveChartType != StatsChartType.HEATMAP) {
+            ReadingStatsAggregator.buildAverageSeries(
+                period = inputs.period,
+                metric = inputs.metric,
+                anchorDate = inputs.anchorDate,
+                allBuckets = allBuckets,
+                allCompletions = allCompletions,
+                dayAverageMode = inputs.dayAverageMode,
+                today = today,
+                locale = locale
+            )
+        } else {
+            emptyList()
+        }
 
         val heatmapCells = if (effectiveChartType == StatsChartType.HEATMAP) {
             ReadingStatsAggregator.buildHeatmapCells(
@@ -150,8 +179,10 @@ class StatisticsViewModel(application: Application) : AndroidViewModel(applicati
             isCurrentPeriod = isCurrentPeriod,
             selectedMetric = inputs.metric,
             chartType = effectiveChartType,
+            dayAverageMode = inputs.dayAverageMode,
             availableChartTypes = availableCharts,
             chartPoints = chartPoints,
+            averageChartPoints = averageChartPoints,
             heatmapCells = heatmapCells,
             summary = summary,
             streaks = streaks,
@@ -177,6 +208,10 @@ class StatisticsViewModel(application: Application) : AndroidViewModel(applicati
     fun selectChartType(chartType: StatsChartType) {
         _chartType.value = chartType
         preferences.setStatsChartType(chartType)
+    }
+
+    fun selectDayAverageMode(mode: DayAverageMode) {
+        _dayAverageMode.value = mode
     }
 
     fun stepPrevious() {

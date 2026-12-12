@@ -18,3 +18,5 @@ app/build/
 # Local AI/editor tool state
 .gemini/
 .impeccable/
+
+/tmp

@@ -1,20 +1,32 @@
 package com.librilux.app.ui.reader
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,11 +36,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +90,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.librilux.app.data.local.entity.BookmarkEntity
 import com.librilux.app.data.local.entity.HighlightEntity
+import com.librilux.app.data.storage.EpubImageCache
 import com.librilux.app.domain.model.BookChapter
 import com.librilux.app.domain.model.BookItem
 import com.librilux.app.domain.model.InBookSearchResult
@@ -76,6 +106,7 @@ import com.librilux.app.ui.library.IndustrialToggleRow
 import com.librilux.app.ui.theme.DotMatrixDivider
 import com.librilux.app.ui.theme.IndustrialButton
 import com.librilux.app.ui.theme.LibriluxTheme
+import com.librilux.app.ui.theme.PitchBlack
 import com.librilux.app.ui.theme.TechnicalBadge
 import kotlin.math.max
 import kotlin.math.min
@@ -877,7 +908,7 @@ fun ReaderSearchModal(
                 ) {
                     items(
                         results,
-                        key = { "${it.chapterIndex}_${it.paragraphIndex}_${it.snippet.hashCode()}" }
+                        key = { "${it.chapterIndex}_${it.paragraphIndex}_${it.matchOffsetInParagraph}" }
                     ) { match ->
                         val highlightedSnippet = rememberHighlightedSearchSnippet(
                             snippet = match.snippet,
@@ -978,6 +1009,7 @@ fun CreateHighlightDialog(
     ) -> Unit
 ) {
     val colors = LibriluxTheme.colors
+    val context = LocalContext.current
     val fullText = selection.fullPassageText
 
     var selStart by remember(selection) {
@@ -990,6 +1022,14 @@ fun CreateHighlightDialog(
     var note by remember { mutableStateOf("") }
     var selectedColorHex by remember { mutableStateOf("#FF4F00") }
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var copiedFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            delay(1500L)
+            copiedFeedback = false
+        }
+    }
 
     val selectedSubstring = remember(fullText, selStart, selEnd) {
         if (selEnd > selStart && selStart >= 0 && selEnd <= fullText.length) {
@@ -1197,16 +1237,34 @@ fun CreateHighlightDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    HighlightCopyIconButton(
+                        enabled = selectedSubstring.isNotEmpty(),
+                        copied = copiedFeedback,
+                        onClick = {
+                            if (selectedSubstring.isNotEmpty()) {
+                                copyTextToClipboard(context, selectedSubstring)
+                                copiedFeedback = true
+                            }
+                        }
+                    )
                     IndustrialButton(text = "Cancel", onClick = onDismiss)
-                    IndustrialButton(
-                        text = "Save Highlight",
+                    HighlightSaveIconButton(
                         enabled = selectedSubstring.isNotEmpty(),
                         onClick = {
                             if (selectedSubstring.isNotEmpty()) {
-                                val absStart = selection.passageBaseCharInChapter + selStart
-                                val absEnd = selection.passageBaseCharInChapter + selEnd
+                                var trimmedStart = selStart.coerceIn(0, fullText.length)
+                                var trimmedEnd = selEnd.coerceIn(trimmedStart, fullText.length)
+                                while (trimmedStart < trimmedEnd && fullText[trimmedStart].isWhitespace()) {
+                                    trimmedStart++
+                                }
+                                while (trimmedEnd > trimmedStart && fullText[trimmedEnd - 1].isWhitespace()) {
+                                    trimmedEnd--
+                                }
+                                val absStart = selection.passageBaseCharInChapter + trimmedStart
+                                val absEnd = selection.passageBaseCharInChapter + trimmedEnd
                                 onConfirmHighlight(
                                     selectedSubstring,
                                     absStart,
@@ -1216,8 +1274,7 @@ fun CreateHighlightDialog(
                                 )
                                 onDismiss()
                             }
-                        },
-                        isPrimary = true
+                        }
                     )
                 }
             }
@@ -1237,8 +1294,17 @@ fun ManageHighlightDialog(
     onDeleteHighlight: () -> Unit
 ) {
     val colors = LibriluxTheme.colors
+    val context = LocalContext.current
     var selectedColorHex by remember(highlight.id) { mutableStateOf(highlight.colorHex) }
     var note by remember(highlight.id) { mutableStateOf(highlight.note ?: "") }
+    var copiedFeedback by remember(highlight.id) { mutableStateOf(false) }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            delay(1500L)
+            copiedFeedback = false
+        }
+    }
 
     val colorChoices = listOf(
         "#FF4F00" to "Orange",
@@ -1247,10 +1313,13 @@ fun ManageHighlightDialog(
         "#D71921" to "Red"
     )
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxWidth(0.94f)
                 .border(1.dp, colors.inkPrimary, RoundedCornerShape(2.dp)),
             color = colors.surface,
             shape = RoundedCornerShape(2.dp)
@@ -1344,15 +1413,27 @@ fun ManageHighlightDialog(
                         isDestructive = true
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HighlightCopyIconButton(
+                            enabled = highlight.selectedText.isNotBlank(),
+                            copied = copiedFeedback,
+                            onClick = {
+                                if (highlight.selectedText.isNotBlank()) {
+                                    copyTextToClipboard(context, highlight.selectedText)
+                                    copiedFeedback = true
+                                }
+                            }
+                        )
                         IndustrialButton(text = "Cancel", onClick = onDismiss)
-                        IndustrialButton(
-                            text = "Save",
+                        HighlightSaveIconButton(
+                            enabled = true,
                             onClick = {
                                 onUpdateHighlight(selectedColorHex, note)
                                 onDismiss()
-                            },
-                            isPrimary = true
+                            }
                         )
                     }
                 }
@@ -1611,6 +1692,320 @@ fun ReturnToPagePrompt(
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 color = colors.inkMuted
             )
+        }
+    }
+}
+
+private fun copyTextToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("Highlight", text))
+}
+
+@Composable
+private fun HighlightCopyIconButton(
+    enabled: Boolean,
+    copied: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LibriluxTheme.colors
+    val bgColor = if (!enabled) colors.surface else colors.surfaceElevated
+    val borderColor = when {
+        !enabled -> colors.gridLine
+        copied -> colors.accentOrange
+        else -> colors.gridLine
+    }
+    val iconColor = when {
+        !enabled -> colors.inkMuted.copy(alpha = 0.5f)
+        copied -> colors.accentOrange
+        else -> colors.inkPrimary
+    }
+
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(2.dp))
+            .semantics { contentDescription = if (copied) "Copied" else "Copy highlighted text" }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        color = bgColor,
+        shape = RoundedCornerShape(2.dp),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(16.dp)) {
+                val strokeW = 1.6.dp.toPx()
+                val w = size.width
+                val h = size.height
+                if (copied) {
+                    val checkPath = Path().apply {
+                        moveTo(w * 0.16f, h * 0.54f)
+                        lineTo(w * 0.42f, h * 0.78f)
+                        lineTo(w * 0.86f, h * 0.24f)
+                    }
+                    drawPath(
+                        path = checkPath,
+                        color = iconColor,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Square, join = StrokeJoin.Miter)
+                    )
+                } else {
+                    // Back sheet (offset top-left)
+                    val backPath = Path().apply {
+                        moveTo(w * 0.68f, h * 0.28f)
+                        lineTo(w * 0.68f, h * 0.10f)
+                        lineTo(w * 0.14f, h * 0.10f)
+                        lineTo(w * 0.14f, h * 0.72f)
+                        lineTo(w * 0.34f, h * 0.72f)
+                    }
+                    drawPath(
+                        path = backPath,
+                        color = iconColor,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Square, join = StrokeJoin.Miter)
+                    )
+                    // Front sheet (bottom-right)
+                    drawRect(
+                        color = iconColor,
+                        topLeft = Offset(w * 0.34f, h * 0.28f),
+                        size = Size(w * 0.54f, h * 0.62f),
+                        style = Stroke(width = strokeW, join = StrokeJoin.Miter)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HighlightSaveIconButton(
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LibriluxTheme.colors
+    val bgColor = if (!enabled) colors.surface else colors.accentOrange
+    val borderColor = if (!enabled) colors.gridLine else colors.accentOrange
+    val iconColor = if (!enabled) colors.inkMuted.copy(alpha = 0.5f) else PitchBlack
+
+    Surface(
+        modifier = Modifier
+            .widthIn(min = 80.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .semantics { contentDescription = "Save highlight" }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        color = bgColor,
+        shape = RoundedCornerShape(2.dp),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(16.dp)) {
+                val strokeW = 1.6.dp.toPx()
+                val w = size.width
+                val h = size.height
+                // Floppy disk outer body with clipped top-right corner
+                val bodyPath = Path().apply {
+                    moveTo(w * 0.12f, h * 0.10f)
+                    lineTo(w * 0.70f, h * 0.10f)
+                    lineTo(w * 0.88f, h * 0.28f)
+                    lineTo(w * 0.88f, h * 0.90f)
+                    lineTo(w * 0.12f, h * 0.90f)
+                    close()
+                }
+                drawPath(
+                    path = bodyPath,
+                    color = iconColor,
+                    style = Stroke(width = strokeW, join = StrokeJoin.Miter)
+                )
+                // Top shutter slot
+                drawRect(
+                    color = iconColor,
+                    topLeft = Offset(w * 0.30f, h * 0.10f),
+                    size = Size(w * 0.34f, h * 0.28f),
+                    style = Stroke(width = strokeW * 0.85f, join = StrokeJoin.Miter)
+                )
+                // Bottom label box
+                drawRect(
+                    color = iconColor,
+                    topLeft = Offset(w * 0.26f, h * 0.56f),
+                    size = Size(w * 0.48f, h * 0.34f),
+                    style = Stroke(width = strokeW * 0.85f, join = StrokeJoin.Miter)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Fullscreen pinch-to-zoom & pan viewer for embedded EPUB images.
+ */
+@Composable
+fun FullscreenImageViewerDialog(
+    epubUriString: String,
+    entryPath: String,
+    onDismiss: () -> Unit
+) {
+    val colors = LibriluxTheme.colors
+    val context = LocalContext.current
+    var bitmap by remember(epubUriString, entryPath) {
+        mutableStateOf<Bitmap?>(EpubImageCache.getCachedBitmap(entryPath))
+    }
+    var isLoading by remember(epubUriString, entryPath) { mutableStateOf(bitmap == null) }
+
+    LaunchedEffect(epubUriString, entryPath) {
+        val fullRes = EpubImageCache.loadFullResBitmap(context, epubUriString, entryPath)
+        if (fullRes != null) {
+            bitmap = fullRes
+        }
+        isLoading = false
+    }
+
+    var scale by remember(entryPath) { mutableFloatStateOf(1f) }
+    var offset by remember(entryPath) { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun clampOffset(raw: Offset, currentScale: Float): Offset {
+        if (currentScale <= 1f || viewportSize.width <= 0 || viewportSize.height <= 0) {
+            return Offset.Zero
+        }
+        val maxX = (viewportSize.width * (currentScale - 1f)) / 2f
+        val maxY = (viewportSize.height * (currentScale - 1f)) / 2f
+        return Offset(
+            x = raw.x.coerceIn(-maxX, maxX),
+            y = raw.y.coerceIn(-maxY, maxY)
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xF5000000))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Zoomable image canvas
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { viewportSize = it }
+                    .pointerInput(entryPath) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val newScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = newScale
+                            offset = if (newScale <= 1.01f) {
+                                Offset.Zero
+                            } else {
+                                clampOffset(offset + pan, newScale)
+                            }
+                        }
+                    }
+                    .pointerInput(entryPath) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.05f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    scale = 2.5f
+                                    offset = Offset.Zero
+                                }
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                val loaded = bitmap
+                if (loaded != null) {
+                    val imgModifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                    if (loaded.hasAlpha()) {
+                        Box(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationX = offset.x
+                                    translationY = offset.y
+                                }
+                                .padding(12.dp)
+                                .background(Color(0xFFC7BFBF), RoundedCornerShape(4.dp))
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                bitmap = loaded.asImageBitmap(),
+                                contentDescription = entryPath.substringAfterLast('/'),
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        Image(
+                            bitmap = loaded.asImageBitmap(),
+                            contentDescription = entryPath.substringAfterLast('/'),
+                            contentScale = ContentScale.Fit,
+                            modifier = imgModifier
+                        )
+                    }
+                } else if (isLoading) {
+                    CircularProgressIndicator(color = colors.accentOrange)
+                } else {
+                    Text(
+                        text = "Unable to load image",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkMuted
+                    )
+                }
+            }
+
+            // Floating industrial top control bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TechnicalBadge(
+                    text = "${(scale * 100).roundToInt()}%",
+                    accent = scale > 1.05f
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (scale > 1.05f) {
+                        IndustrialButton(
+                            text = "Reset",
+                            onClick = {
+                                scale = 1f
+                                offset = Offset.Zero
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    IndustrialButton(
+                        text = "Close",
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
         }
     }
 }

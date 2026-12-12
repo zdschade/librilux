@@ -155,4 +155,112 @@ class ReadingStatsAggregatorTest {
         assertEquals(0.75f, breakdowns[0].shareFraction, 0.01f)
         assertEquals(0.25f, breakdowns[1].shareFraction, 0.01f)
     }
+
+    @Test
+    fun `builds day average series for all days vs same weekday`() {
+        // Two Tuesdays (Nov 17 & Nov 24) and one Wednesday (Nov 18), spanning 8 days (Nov 17..Nov 24)
+        val tue1 = LocalDate.of(2026, 11, 17)
+        val wed1 = LocalDate.of(2026, 11, 18)
+        val tue2 = LocalDate.of(2026, 11, 24)
+
+        val buckets = listOf(
+            ReadingStatsBucketEntity(
+                dateIso = tue1.toString(),
+                dateEpochDay = tue1.toEpochDay(),
+                hourOfDay = 20,
+                bookHash = "h1",
+                bookTitle = "Dune",
+                bookAuthor = "Frank Herbert",
+                readingTimeMs = 40 * 60_000L,
+                pagesRead = 40
+            ),
+            ReadingStatsBucketEntity(
+                dateIso = wed1.toString(),
+                dateEpochDay = wed1.toEpochDay(),
+                hourOfDay = 20,
+                bookHash = "h1",
+                bookTitle = "Dune",
+                bookAuthor = "Frank Herbert",
+                readingTimeMs = 20 * 60_000L,
+                pagesRead = 20
+            ),
+            ReadingStatsBucketEntity(
+                dateIso = tue2.toString(),
+                dateEpochDay = tue2.toEpochDay(),
+                hourOfDay = 20,
+                bookHash = "h1",
+                bookTitle = "Dune",
+                bookAuthor = "Frank Herbert",
+                readingTimeMs = 20 * 60_000L,
+                pagesRead = 20
+            )
+        )
+
+        val allDaysAvg = ReadingStatsAggregator.buildAverageSeries(
+            period = StatsPeriod.DAY,
+            metric = StatsMetric.PAGES,
+            anchorDate = tue2,
+            allBuckets = buckets,
+            allCompletions = emptyList(),
+            dayAverageMode = DayAverageMode.ALL_DAYS,
+            today = tue2,
+            locale = Locale.US
+        )
+        assertEquals(24, allDaysAvg.size)
+        // Total 80 pages across 8 days (Nov 17..Nov 24) = 10 pages/day at hour 20
+        assertEquals(10L, allDaysAvg[20].value)
+
+        val sameWeekdayAvg = ReadingStatsAggregator.buildAverageSeries(
+            period = StatsPeriod.DAY,
+            metric = StatsMetric.PAGES,
+            anchorDate = tue2,
+            allBuckets = buckets,
+            allCompletions = emptyList(),
+            dayAverageMode = DayAverageMode.SAME_WEEKDAY,
+            today = tue2,
+            locale = Locale.US
+        )
+        assertEquals(24, sameWeekdayAvg.size)
+        // Total 60 pages across 2 Tuesdays = 30 pages/Tuesday at hour 20
+        assertEquals(30L, sameWeekdayAvg[20].value)
+    }
+
+    @Test
+    fun `builds week average series across multiple weeks`() {
+        val mon1 = LocalDate.of(2026, 11, 16)
+        val mon2 = LocalDate.of(2026, 11, 23)
+        val buckets = listOf(
+            ReadingStatsBucketEntity(
+                dateIso = mon1.toString(),
+                dateEpochDay = mon1.toEpochDay(),
+                hourOfDay = 10,
+                bookHash = "h1",
+                bookTitle = "Dune",
+                bookAuthor = "Frank Herbert",
+                pagesRead = 10
+            ),
+            ReadingStatsBucketEntity(
+                dateIso = mon2.toString(),
+                dateEpochDay = mon2.toEpochDay(),
+                hourOfDay = 10,
+                bookHash = "h1",
+                bookTitle = "Dune",
+                bookAuthor = "Frank Herbert",
+                pagesRead = 30
+            )
+        )
+
+        val weekAvg = ReadingStatsAggregator.buildAverageSeries(
+            period = StatsPeriod.WEEK,
+            metric = StatsMetric.PAGES,
+            anchorDate = mon2,
+            allBuckets = buckets,
+            allCompletions = emptyList(),
+            today = mon2,
+            locale = Locale.US
+        )
+        assertEquals(7, weekAvg.size)
+        // In Locale.US, week starts on Sunday (index 0), so Monday is index 1 -> (10 + 30) / 2 = 20
+        assertEquals(20L, weekAvg[1].value)
+    }
 }

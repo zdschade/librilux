@@ -9,6 +9,12 @@ import com.librilux.app.data.local.entity.BookCompletionEntity
 import com.librilux.app.data.local.entity.ReadingStatsBucketEntity
 import kotlinx.coroutines.flow.Flow
 
+data class ReadingSpeedTotals(
+    val totalReadingTimeMs: Long,
+    val totalWordsRead: Long,
+    val totalPagesRead: Long
+)
+
 @Dao
 interface ReadingStatsDao {
 
@@ -103,8 +109,22 @@ interface ReadingStatsDao {
     @Query("SELECT COALESCE(SUM(readingTimeMs), 0) FROM reading_stats_buckets WHERE bookHash = :bookHash")
     suspend fun getTotalReadingTimeForBook(bookHash: String): Long
 
+    @Query(
+        """
+        SELECT
+            COALESCE(SUM(readingTimeMs), 0) AS totalReadingTimeMs,
+            COALESCE(SUM(wordsRead), 0) AS totalWordsRead,
+            COALESCE(SUM(pagesRead), 0) AS totalPagesRead
+        FROM reading_stats_buckets
+        """
+    )
+    fun observeReadingSpeedTotals(): Flow<ReadingSpeedTotals>
+
     @Query("SELECT * FROM reading_stats_buckets ORDER BY dateEpochDay ASC, hourOfDay ASC")
     suspend fun getAllBucketsOnce(): List<ReadingStatsBucketEntity>
+
+    @Query("SELECT * FROM reading_stats_buckets ORDER BY dateEpochDay ASC, hourOfDay ASC")
+    fun observeAllBuckets(): Flow<List<ReadingStatsBucketEntity>>
 
     @Query("SELECT COUNT(*) FROM reading_stats_buckets")
     fun observeTotalBucketCount(): Flow<Int>
@@ -134,6 +154,9 @@ interface ReadingStatsDao {
 
     @Query("SELECT * FROM book_completion_events ORDER BY completedAt DESC")
     suspend fun getAllCompletionsOnce(): List<BookCompletionEntity>
+
+    @Query("SELECT * FROM book_completion_events ORDER BY completedAt DESC")
+    fun observeAllCompletions(): Flow<List<BookCompletionEntity>>
 
     @Query("SELECT COUNT(*) FROM book_completion_events")
     fun observeTotalCompletionCount(): Flow<Int>

@@ -77,6 +77,44 @@ object EpubImageCache {
     }
 
     /**
+     * Decodes a higher-resolution bitmap (up to [maxDimensionPx]) for the fullscreen zoom viewer
+     * without evicting entries from the page-turn [decodedBitmapCache].
+     */
+    suspend fun loadFullResBitmap(
+        context: Context,
+        epubUriString: String?,
+        entryPath: String,
+        maxDimensionPx: Int = 2560
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val norm = normalizeEntryKey(entryPath)
+        var rawBytes = compressedBytesCache.get(norm)
+        if (rawBytes == null && !epubUriString.isNullOrBlank()) {
+            rawBytes = extractSingleEntryFromEpub(context, epubUriString, norm)
+            if (rawBytes != null) {
+                compressedBytesCache.put(norm, rawBytes)
+            }
+        }
+        val bytes = rawBytes ?: return@withContext decodedBitmapCache.get(norm)
+
+        runCatching {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+            var sampleSize = 1
+            while (
+                boundsOpts.outWidth / sampleSize > maxDimensionPx ||
+                boundsOpts.outHeight / sampleSize > maxDimensionPx
+            ) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        }.getOrNull() ?: decodedBitmapCache.get(norm)
+    }
+
+    /**
      * Fast header inspection to determine `width / height` aspect ratio of an image without
      * allocating pixel memory. Works both on Android and in JVM unit tests.
      */

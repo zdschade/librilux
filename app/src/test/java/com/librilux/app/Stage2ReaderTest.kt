@@ -681,6 +681,117 @@ class Stage2ReaderTest {
         assertEquals(2_000L, resolved.lastReadAt)
     }
 
+    @Test
+    fun `searchInChapters produces unique matchOffsetInParagraph keys when short paragraph has repeated matches`() {
+        val chapters = listOf(
+            BookChapter(
+                index = 0,
+                title = "Chapter 1",
+                paragraphs = listOf("The cat sat on the mat in the sun.")
+            )
+        )
+
+        val hits = ReaderPaginator.searchInChapters(chapters, "the")
+        assertEquals(3, hits.size)
+        // All 3 matches clamp to the identical snippet, so matchOffsetInParagraph must differentiate them
+        assertEquals(1, hits.map { it.snippet }.distinct().size)
+        val keys = hits.map { "${it.chapterIndex}_${it.paragraphIndex}_${it.matchOffsetInParagraph}" }
+        assertEquals(hits.size, keys.distinct().size)
+    }
+
+    @Test
+    fun `findPageIndexForHighlight lands on exact page at boundary without off-by-one`() {
+        val page0 = com.librilux.app.domain.ReaderPage(
+            globalPageIndex = 0,
+            chapterIndex = 0,
+            chapterTitle = "Ch 1",
+            pageInChapter = 1,
+            totalPagesInChapter = 2,
+            startParagraphIndex = 0,
+            endParagraphIndex = 0,
+            startCharInChapter = 0,
+            endCharInChapter = 100,
+            paragraphs = listOf(
+                com.librilux.app.domain.PageParagraph(
+                    chapterIndex = 0,
+                    paragraphIndex = 0,
+                    text = "a".repeat(100),
+                    charStartInChapter = 0,
+                    charEndInChapter = 100
+                )
+            )
+        )
+        val page1 = com.librilux.app.domain.ReaderPage(
+            globalPageIndex = 1,
+            chapterIndex = 0,
+            chapterTitle = "Ch 1",
+            pageInChapter = 2,
+            totalPagesInChapter = 2,
+            startParagraphIndex = 1,
+            endParagraphIndex = 1,
+            startCharInChapter = 100,
+            endCharInChapter = 200,
+            paragraphs = listOf(
+                com.librilux.app.domain.PageParagraph(
+                    chapterIndex = 0,
+                    paragraphIndex = 1,
+                    text = "Target highlight text on page 2",
+                    charStartInChapter = 100,
+                    charEndInChapter = 200
+                )
+            )
+        )
+
+        // Highlight starts right at boundary offset 100 (equal to page0.endCharInChapter) -> MUST land on page 1
+        val resolvedBoundary = ReaderPaginator.findPageIndexForHighlight(
+            pages = listOf(page0, page1),
+            chapterIndex = 0,
+            startOffset = 100,
+            endOffset = 131,
+            selectedText = "Target highlight text on page 2"
+        )
+        assertEquals(1, resolvedBoundary)
+    }
+
+    @Test
+    fun `estimatedChapterTimeLeftLabel computes time from remaining chapter words and avg wpm`() {
+        val words400 = List(400) { "word" }.joinToString(" ")
+        val page0 = com.librilux.app.domain.ReaderPage(
+            globalPageIndex = 0,
+            chapterIndex = 0,
+            chapterTitle = "Ch 1",
+            pageInChapter = 1,
+            totalPagesInChapter = 2,
+            startParagraphIndex = 0,
+            endParagraphIndex = 0,
+            paragraphs = listOf(
+                com.librilux.app.domain.PageParagraph(0, 0, words400)
+            )
+        )
+        val page1 = com.librilux.app.domain.ReaderPage(
+            globalPageIndex = 1,
+            chapterIndex = 0,
+            chapterTitle = "Ch 1",
+            pageInChapter = 2,
+            totalPagesInChapter = 2,
+            startParagraphIndex = 1,
+            endParagraphIndex = 1,
+            paragraphs = listOf(
+                com.librilux.app.domain.PageParagraph(0, 1, words400)
+            )
+        )
+        val state = com.librilux.app.ui.reader.ReaderUiState(
+            book = sampleSeriesBook(1, "Test", 1.0),
+            pages = listOf(page0, page1),
+            currentPageIndex = 0,
+            avgReadingWpm = 200
+        )
+        // 800 words remaining at 200 WPM = ~4m
+        assertEquals("~4m", state.estimatedChapterTimeLeftLabel)
+        // On last page: 400 words remaining at 200 WPM = ~2m
+        assertEquals("~2m", state.copy(currentPageIndex = 1).estimatedChapterTimeLeftLabel)
+    }
+
     private fun sampleSeriesBook(id: Long, title: String, idx: Double) = BookItem(
         id = id,
         title = title,

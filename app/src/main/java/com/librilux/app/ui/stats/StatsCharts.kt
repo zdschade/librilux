@@ -72,16 +72,23 @@ fun InteractiveStatsChart(
     chartType: StatsChartType,
     scrubbedIndex: Int?,
     onScrubChanged: (Int?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    averagePoints: List<ChartDataPoint> = emptyList()
 ) {
     val colors = LibriluxTheme.colors
     val latestPoints by rememberUpdatedState(points)
     val latestOnScrub by rememberUpdatedState(onScrubChanged)
 
-    val maxValue = remember(points) {
-        points.maxOfOrNull { it.value }?.coerceAtLeast(1L) ?: 1L
+    val hasAverageData = remember(points, averagePoints) {
+        averagePoints.size == points.size && averagePoints.any { it.value > 0L }
     }
-    val hasAnyData = remember(points) { points.any { it.value > 0L } }
+    val maxValue = remember(points, averagePoints, hasAverageData) {
+        val primaryMax = points.maxOfOrNull { it.value } ?: 0L
+        val avgMax = if (hasAverageData) averagePoints.maxOfOrNull { it.value } ?: 0L else 0L
+        maxOf(primaryMax, avgMax).coerceAtLeast(1L)
+    }
+    val hasPrimaryData = remember(points) { points.any { it.value > 0L } }
+    val hasAnyData = hasPrimaryData || hasAverageData
 
     val topLabel = remember(metric, maxValue, hasAnyData) {
         if (!hasAnyData) "—" else ReadingStatsAggregator.formatCompactAxisValue(metric, maxValue)
@@ -240,6 +247,29 @@ fun InteractiveStatsChart(
                             )
                         }
 
+                        // Background average bars (lower opacity) behind current bars
+                        if (hasAverageData) {
+                            for (i in 0 until count) {
+                                val avgV = averagePoints[i].value
+                                if (avgV <= 0L) continue
+                                val frac = (avgV.toFloat() / maxValue.toFloat()).coerceIn(0f, 1f)
+                                val barH = (plotH * frac).coerceAtLeast(2.dp.toPx())
+                                val left = padX + i * slotW + (slotW - barW) * 0.5f
+                                val top = baselineY - barH
+                                drawRect(
+                                    color = colors.inkMuted.copy(alpha = 0.24f),
+                                    topLeft = Offset(left, top),
+                                    size = Size(barW, barH)
+                                )
+                                drawLine(
+                                    color = colors.inkMuted.copy(alpha = 0.45f),
+                                    start = Offset(left, top),
+                                    end = Offset(left + barW, top),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
+                        }
+
                         for (i in 0 until count) {
                             val v = points[i].value
                             if (v <= 0L) continue
@@ -263,12 +293,62 @@ fun InteractiveStatsChart(
                         val stepX = if (count <= 1) 0f else plotW / (count - 1).toFloat()
                         val coords = Array(count) { i ->
                             val x = if (count <= 1) padX + plotW * 0.5f else padX + i * stepX
-                            val frac = if (!hasAnyData) 0f else (points[i].value.toFloat() / maxValue.toFloat()).coerceIn(0f, 1f)
+                            val frac = if (!hasPrimaryData) 0f else (points[i].value.toFloat() / maxValue.toFloat()).coerceIn(0f, 1f)
                             val y = baselineY - plotH * frac
                             Offset(x, y)
                         }
 
-                        if (hasAnyData) {
+                        // Background average line/area (lower opacity) behind current graph
+                        val avgCoords = if (hasAverageData) {
+                            Array(count) { i ->
+                                val x = if (count <= 1) padX + plotW * 0.5f else padX + i * stepX
+                                val frac = (averagePoints[i].value.toFloat() / maxValue.toFloat()).coerceIn(0f, 1f)
+                                val y = baselineY - plotH * frac
+                                Offset(x, y)
+                            }
+                        } else {
+                            null
+                        }
+
+                        if (avgCoords != null) {
+                            val avgAreaPath = Path().apply {
+                                moveTo(avgCoords.first().x, baselineY)
+                                for (pt in avgCoords) {
+                                    lineTo(pt.x, pt.y)
+                                }
+                                lineTo(avgCoords.last().x, baselineY)
+                                close()
+                            }
+                            drawPath(
+                                path = avgAreaPath,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        colors.inkMuted.copy(alpha = 0.14f),
+                                        colors.inkMuted.copy(alpha = 0.01f)
+                                    ),
+                                    startY = padTop,
+                                    endY = baselineY
+                                )
+                            )
+
+                            val avgLinePath = Path().apply {
+                                moveTo(avgCoords.first().x, avgCoords.first().y)
+                                for (i in 1 until count) {
+                                    lineTo(avgCoords[i].x, avgCoords[i].y)
+                                }
+                            }
+                            drawPath(
+                                path = avgLinePath,
+                                color = colors.inkMuted.copy(alpha = 0.40f),
+                                style = Stroke(
+                                    width = 1.5.dp.toPx(),
+                                    cap = StrokeCap.Square,
+                                    join = StrokeJoin.Miter
+                                )
+                            )
+                        }
+
+                        if (hasPrimaryData) {
                             val areaPath = Path().apply {
                                 moveTo(coords.first().x, baselineY)
                                 for (pt in coords) {
@@ -327,6 +407,13 @@ fun InteractiveStatsChart(
                                 end = Offset(activePt.x, size.height),
                                 strokeWidth = 1.dp.toPx()
                             )
+                            if (avgCoords != null) {
+                                drawCircle(
+                                    color = colors.inkMuted.copy(alpha = 0.75f),
+                                    radius = 3.5.dp.toPx(),
+                                    center = avgCoords[scrubbedIndex]
+                                )
+                            }
                             drawCircle(
                                 color = colors.accentOrange,
                                 radius = 5.5.dp.toPx(),

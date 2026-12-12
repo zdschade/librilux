@@ -160,5 +160,6 @@ data class InBookSearchResult(
     val chapterTitle: String,
     val paragraphIndex: Int,
     val snippet: String,
-    val matchQuery: String
+    val matchQuery: String,
+    val matchOffsetInParagraph: Int = 0
 )

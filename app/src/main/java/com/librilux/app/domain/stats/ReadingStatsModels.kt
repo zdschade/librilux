@@ -33,6 +33,11 @@ enum class StatsChartType(val label: String) {
     HEATMAP("HEATMAP")
 }
 
+enum class DayAverageMode(val label: String) {
+    ALL_DAYS("ALL DAYS"),
+    SAME_WEEKDAY("WEEKDAY")
+}
+
 data class ChartDataPoint(
     val index: Int,
     val axisLabel: String,
@@ -259,6 +264,294 @@ object ReadingStatsAggregator {
                 fullLabel = "${month.getDisplayName(TextStyle.FULL, locale)} $year".uppercase(locale),
                 value = v,
                 formattedValue = formatMetricValue(metric, v)
+            )
+        }
+    }
+
+    /**
+     * Builds the historical average series aligned 1:1 with [buildSeries] for the active [period].
+     * Returns an empty list when fewer than 2 historical periods exist to avoid duplicating a single period.
+     */
+    fun buildAverageSeries(
+        period: StatsPeriod,
+        metric: StatsMetric,
+        anchorDate: LocalDate,
+        allBuckets: List<ReadingStatsBucketEntity>,
+        allCompletions: List<BookCompletionEntity>,
+        dayAverageMode: DayAverageMode = DayAverageMode.ALL_DAYS,
+        today: LocalDate = LocalDate.now(),
+        locale: Locale = Locale.getDefault()
+    ): List<ChartDataPoint> {
+        val todayEpoch = today.toEpochDay()
+        val earliestBucketEpoch = allBuckets
+            .asSequence()
+            .filter { it.dateEpochDay <= todayEpoch }
+            .minOfOrNull { it.dateEpochDay }
+        val earliestCompletionEpoch = allCompletions
+            .asSequence()
+            .filter { it.completedEpochDay <= todayEpoch }
+            .minOfOrNull { it.completedEpochDay }
+        val earliestEpoch = listOfNotNull(earliestBucketEpoch, earliestCompletionEpoch).minOrNull()
+            ?: return emptyList()
+        val earliestDate = LocalDate.ofEpochDay(earliestEpoch)
+
+        return when (period) {
+            StatsPeriod.DAY -> buildDayAverageSeries(
+                anchorDate = anchorDate,
+                metric = metric,
+                allBuckets = allBuckets,
+                allCompletions = allCompletions,
+                dayAverageMode = dayAverageMode,
+                earliestDate = earliestDate,
+                today = today
+            )
+            StatsPeriod.WEEK -> buildWeekAverageSeries(
+                anchorDate = anchorDate,
+                metric = metric,
+                allBuckets = allBuckets,
+                allCompletions = allCompletions,
+                earliestDate = earliestDate,
+                today = today,
+                locale = locale
+            )
+            StatsPeriod.MONTH -> buildMonthAverageSeries(
+                anchorDate = anchorDate,
+                metric = metric,
+                allBuckets = allBuckets,
+                allCompletions = allCompletions,
+                earliestDate = earliestDate,
+                today = today,
+                locale = locale
+            )
+            StatsPeriod.YEAR -> buildYearAverageSeries(
+                metric = metric,
+                allBuckets = allBuckets,
+                allCompletions = allCompletions,
+                earliestDate = earliestDate,
+                today = today,
+                locale = locale
+            )
+        }
+    }
+
+    private fun buildDayAverageSeries(
+        anchorDate: LocalDate,
+        metric: StatsMetric,
+        allBuckets: List<ReadingStatsBucketEntity>,
+        allCompletions: List<BookCompletionEntity>,
+        dayAverageMode: DayAverageMode,
+        earliestDate: LocalDate,
+        today: LocalDate
+    ): List<ChartDataPoint> {
+        val targetDow = anchorDate.dayOfWeek
+        val earliestEpoch = earliestDate.toEpochDay()
+        val todayEpoch = today.toEpochDay()
+
+        val dayCount = if (dayAverageMode == DayAverageMode.ALL_DAYS) {
+            (todayEpoch - earliestEpoch + 1L).coerceAtLeast(0L)
+        } else {
+            var count = 0L
+            var cursor = earliestDate
+            while (!cursor.isAfter(today)) {
+                if (cursor.dayOfWeek == targetDow) count++
+                cursor = cursor.plusDays(1)
+            }
+            count
+        }
+        if (dayCount < 2L) return emptyList()
+
+        val totals = LongArray(24)
+        if (metric == StatsMetric.BOOKS) {
+            for (c in allCompletions) {
+                if (c.completedEpochDay !in earliestEpoch..todayEpoch || c.completedHour !in 0..23) continue
+                if (dayAverageMode == DayAverageMode.SAME_WEEKDAY &&
+                    LocalDate.ofEpochDay(c.completedEpochDay).dayOfWeek != targetDow
+                ) continue
+                totals[c.completedHour] += 1L
+            }
+        } else {
+            for (b in allBuckets) {
+                if (b.dateEpochDay !in earliestEpoch..todayEpoch || b.hourOfDay !in 0..23) continue
+                if (dayAverageMode == DayAverageMode.SAME_WEEKDAY &&
+                    LocalDate.ofEpochDay(b.dateEpochDay).dayOfWeek != targetDow
+                ) continue
+                totals[b.hourOfDay] += extractBucketMetric(b, metric)
+            }
+        }
+
+        return (0 until 24).map { hour ->
+            val avg = Math.round(totals[hour].toDouble() / dayCount.toDouble())
+            val nextHour = (hour + 1) % 24
+            ChartDataPoint(
+                index = hour,
+                axisLabel = if (hour % 6 == 0) String.format(Locale.US, "%02d", hour) else "",
+                fullLabel = String.format(Locale.US, "%02d:00 – %02d:00", hour, nextHour),
+                value = avg,
+                formattedValue = formatMetricValue(metric, avg)
+            )
+        }
+    }
+
+    private fun buildWeekAverageSeries(
+        anchorDate: LocalDate,
+        metric: StatsMetric,
+        allBuckets: List<ReadingStatsBucketEntity>,
+        allCompletions: List<BookCompletionEntity>,
+        earliestDate: LocalDate,
+        today: LocalDate,
+        locale: Locale
+    ): List<ChartDataPoint> {
+        val firstDayOfWeek = WeekFields.of(locale).firstDayOfWeek
+        val firstWeekStart = startOfWeek(earliestDate, firstDayOfWeek)
+        val lastWeekStart = startOfWeek(today, firstDayOfWeek)
+        val totalWeeks = ((lastWeekStart.toEpochDay() - firstWeekStart.toEpochDay()) / 7L) + 1L
+        if (totalWeeks < 2L) return emptyList()
+
+        val earliestEpoch = earliestDate.toEpochDay()
+        val todayEpoch = today.toEpochDay()
+        val slotCounts = LongArray(7)
+        var weekCursor = firstWeekStart
+        while (!weekCursor.isAfter(lastWeekStart)) {
+            for (offset in 0 until 7) {
+                val d = weekCursor.plusDays(offset.toLong())
+                if (!d.isBefore(earliestDate) && !d.isAfter(today)) {
+                    slotCounts[offset]++
+                }
+            }
+            weekCursor = weekCursor.plusWeeks(1)
+        }
+
+        val totals = LongArray(7)
+        val byDay = aggregateByEpochDay(metric, allBuckets, allCompletions)
+        for ((epochDay, value) in byDay) {
+            if (epochDay !in earliestEpoch..todayEpoch) continue
+            val d = LocalDate.ofEpochDay(epochDay)
+            val offset = ((d.dayOfWeek.value - firstDayOfWeek.value) + 7) % 7
+            totals[offset] += value
+        }
+
+        val (start, _) = dateRangeFor(StatsPeriod.WEEK, anchorDate, locale)
+        val fullFmt = DateTimeFormatter.ofPattern("EEE, MMM d", locale)
+        return (0 until 7).map { offset ->
+            val d = start.plusDays(offset.toLong())
+            val denom = slotCounts[offset].coerceAtLeast(1L)
+            val avg = Math.round(totals[offset].toDouble() / denom.toDouble())
+            ChartDataPoint(
+                index = offset,
+                axisLabel = d.dayOfWeek.getDisplayName(TextStyle.SHORT, locale).take(3).uppercase(locale),
+                fullLabel = d.format(fullFmt).uppercase(locale),
+                value = avg,
+                formattedValue = formatMetricValue(metric, avg)
+            )
+        }
+    }
+
+    private fun buildMonthAverageSeries(
+        anchorDate: LocalDate,
+        metric: StatsMetric,
+        allBuckets: List<ReadingStatsBucketEntity>,
+        allCompletions: List<BookCompletionEntity>,
+        earliestDate: LocalDate,
+        today: LocalDate,
+        locale: Locale
+    ): List<ChartDataPoint> {
+        val firstYm = YearMonth.from(earliestDate)
+        val lastYm = YearMonth.from(today)
+        val totalMonths = (lastYm.year - firstYm.year) * 12 + (lastYm.monthValue - firstYm.monthValue) + 1
+        if (totalMonths < 2) return emptyList()
+
+        val ym = YearMonth.from(anchorDate)
+        val daysInMonth = ym.lengthOfMonth()
+        val earliestEpoch = earliestDate.toEpochDay()
+        val todayEpoch = today.toEpochDay()
+
+        val dayCounts = LongArray(32)
+        var ymCursor = firstYm
+        while (!ymCursor.isAfter(lastYm)) {
+            val len = ymCursor.lengthOfMonth()
+            for (day in 1..len) {
+                val d = ymCursor.atDay(day)
+                if (!d.isBefore(earliestDate) && !d.isAfter(today)) {
+                    dayCounts[day]++
+                }
+            }
+            ymCursor = ymCursor.plusMonths(1)
+        }
+
+        val totals = LongArray(32)
+        val byDay = aggregateByEpochDay(metric, allBuckets, allCompletions)
+        for ((epochDay, value) in byDay) {
+            if (epochDay !in earliestEpoch..todayEpoch) continue
+            val d = LocalDate.ofEpochDay(epochDay)
+            totals[d.dayOfMonth] += value
+        }
+
+        val fullFmt = DateTimeFormatter.ofPattern("EEE, MMM d", locale)
+        return (1..daysInMonth).map { day ->
+            val d = ym.atDay(day)
+            val denom = dayCounts[day].coerceAtLeast(1L)
+            val avg = Math.round(totals[day].toDouble() / denom.toDouble())
+            val showTick = day == 1 || day == 10 || day == 20 || day == daysInMonth
+            ChartDataPoint(
+                index = day - 1,
+                axisLabel = if (showTick) day.toString() else "",
+                fullLabel = d.format(fullFmt).uppercase(locale),
+                value = avg,
+                formattedValue = formatMetricValue(metric, avg)
+            )
+        }
+    }
+
+    private fun buildYearAverageSeries(
+        metric: StatsMetric,
+        allBuckets: List<ReadingStatsBucketEntity>,
+        allCompletions: List<BookCompletionEntity>,
+        earliestDate: LocalDate,
+        today: LocalDate,
+        locale: Locale
+    ): List<ChartDataPoint> {
+        val totalYears = today.year - earliestDate.year + 1
+        if (totalYears < 2) return emptyList()
+
+        val earliestEpoch = earliestDate.toEpochDay()
+        val todayEpoch = today.toEpochDay()
+        val monthCounts = LongArray(12)
+        for (year in earliestDate.year..today.year) {
+            for (m in 1..12) {
+                val ym = YearMonth.of(year, m)
+                val firstDay = ym.atDay(1)
+                val lastDay = ym.atEndOfMonth()
+                if (!lastDay.isBefore(earliestDate) && !firstDay.isAfter(today)) {
+                    monthCounts[m - 1]++
+                }
+            }
+        }
+
+        val totals = LongArray(12)
+        if (metric == StatsMetric.BOOKS) {
+            for (c in allCompletions) {
+                if (c.completedEpochDay !in earliestEpoch..todayEpoch) continue
+                val d = LocalDate.ofEpochDay(c.completedEpochDay)
+                totals[d.monthValue - 1] += 1L
+            }
+        } else {
+            for (b in allBuckets) {
+                if (b.dateEpochDay !in earliestEpoch..todayEpoch) continue
+                val d = LocalDate.ofEpochDay(b.dateEpochDay)
+                totals[d.monthValue - 1] += extractBucketMetric(b, metric)
+            }
+        }
+
+        return (1..12).map { m ->
+            val month = Month.of(m)
+            val denom = monthCounts[m - 1].coerceAtLeast(1L)
+            val avg = Math.round(totals[m - 1].toDouble() / denom.toDouble())
+            ChartDataPoint(
+                index = m - 1,
+                axisLabel = month.getDisplayName(TextStyle.NARROW, locale).uppercase(locale),
+                fullLabel = month.getDisplayName(TextStyle.FULL, locale).uppercase(locale),
+                value = avg,
+                formattedValue = formatMetricValue(metric, avg)
             )
         }
     }

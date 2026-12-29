@@ -161,6 +161,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     private var hasPendingProgressWrite: Boolean = false
 
+    @Volatile
+    private var lastSeenRestoreGeneration: Long = preferences.currentBackupRestoreGeneration()
+
     private val sessionTracker = ReadingSessionTracker(
         onEmitBucketDelta = { delta ->
             viewModelScope.launch(Dispatchers.IO) {
@@ -245,17 +248,24 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
      * Reopens a book by ID on app cold startup if the user was reading when the app was closed.
      */
     fun openBookByIdOnStartup(bookId: Long, onMissingBook: () -> Unit) {
+        val currentRestoreGen = preferences.currentBackupRestoreGeneration()
+        val restoreOccurred = currentRestoreGen != lastSeenRestoreGeneration
+        if (restoreOccurred) {
+            lastSeenRestoreGeneration = currentRestoreGen
+        }
+
         // Guard against Activity recreation (e.g. configuration change): if this book is already
-        // open in the live ViewModel, preserve its exact in-memory reading position.
+        // open in the live ViewModel and no backup restore invalidated it, preserve its exact position.
         val currentState = _uiState.value
-        if (currentState.book?.id == bookId &&
+        if (!restoreOccurred &&
+            currentState.book?.id == bookId &&
             (currentState.chapters.isNotEmpty() || currentState.book.format == BookFormat.PDF || currentState.isLoading)
         ) {
             return
         }
 
         // Fast path: if cached library snapshot has this book, open synchronously in 0ms
-        val cachedSnapshot = preferences.loadCachedLibrarySnapshot()
+        val cachedSnapshot = if (restoreOccurred) null else preferences.loadCachedLibrarySnapshot()
         val cachedTarget = cachedSnapshot?.books?.firstOrNull { it.id == bookId }
         if (cachedTarget != null) {
             openBook(cachedTarget, cachedSnapshot.books)
@@ -403,13 +413,23 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         hasUserNavigatedInCurrentBook = false
         hasPendingProgressWrite = false
 
+        val currentRestoreGen = preferences.currentBackupRestoreGeneration()
+        val restoreOccurred = currentRestoreGen != lastSeenRestoreGeneration
+        if (restoreOccurred) {
+            lastSeenRestoreGeneration = currentRestoreGen
+        }
+
         val existingState = _uiState.value
-        val cachedBook = preferences.loadCachedLibrarySnapshot()?.books?.firstOrNull { it.id == book.id }
-        val resolvedBook = selectFresherBookProgress(
-            primary = book,
-            existingState.book,
-            cachedBook
-        )
+        val cachedBook = if (restoreOccurred) null else preferences.loadCachedLibrarySnapshot()?.books?.firstOrNull { it.id == book.id }
+        val resolvedBook = if (restoreOccurred) {
+            book
+        } else {
+            selectFresherBookProgress(
+                primary = book,
+                existingState.book,
+                cachedBook
+            )
+        }
 
         // Record that this book is actively open in the Reader so cold-start reopens here
         preferences.setLastOpenBookId(resolvedBook.id)
@@ -454,8 +474,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     currentParagraphIndex = validOffset,
                     currentCharOffset = validOffset,
                     progressPercent = resolvedBook.progressPercent,
-                    bookmarks = if (existingState.book?.fileHash == resolvedBook.fileHash) existingState.bookmarks else emptyList(),
-                    highlights = if (existingState.book?.fileHash == resolvedBook.fileHash) existingState.highlights else emptyList(),
+                    bookmarks = if (!restoreOccurred && existingState.book?.fileHash == resolvedBook.fileHash) existingState.bookmarks else emptyList(),
+                    highlights = if (!restoreOccurred && existingState.book?.fileHash == resolvedBook.fileHash) existingState.highlights else emptyList(),
                     nextBookInSeries = nextInSeries,
                     showSeriesCompletionPrompt = false,
                     avgReadingWpm = existingState.avgReadingWpm

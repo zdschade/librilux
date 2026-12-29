@@ -38,6 +38,12 @@ interface ReaderDataDao {
     @Query("DELETE FROM highlights WHERE bookHash = :bookHash")
     suspend fun deleteHighlightsForBookHash(bookHash: String)
 
+    @Query("UPDATE bookmarks SET bookHash = :newHash, bookId = :newBookId WHERE bookHash = :oldHash")
+    suspend fun remapBookHashForBookmarks(oldHash: String, newHash: String, newBookId: Long)
+
+    @Query("UPDATE highlights SET bookHash = :newHash, bookId = :newBookId WHERE bookHash = :oldHash")
+    suspend fun remapBookHashForHighlights(oldHash: String, newHash: String, newBookId: Long)
+
     @Query("SELECT * FROM bookmarks")
     suspend fun getAllBookmarksOnce(): List<BookmarkEntity>
 

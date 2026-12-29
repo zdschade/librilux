@@ -35,14 +35,17 @@ class ScheduledBackupJobService : JobService() {
         }
 
         activeJob = serviceScope.launch {
-            runCatching {
+            val result = runCatching {
                 BackupManager(appContext).exportBackupToDirectory(
                     directoryTreeUri = Uri.parse(dirUriStr),
                     isScheduledAutoBackup = true,
                     maxRetainedFiles = prefs.backupMaxRetainedFiles.value
                 )
+            }.getOrElse { err ->
+                prefs.recordBackupFailure("Auto-backup failed: ${err.message ?: "Unknown error"}")
+                Result.failure(err)
             }
-            jobFinished(params, false)
+            jobFinished(params, result.isFailure)
         }
         return true
     }
@@ -85,7 +88,7 @@ object BackupScheduler {
 
         val intervalMs = frequency.intervalHours.toLong() * 3_600_000L
         val existingJob = scheduler.allPendingJobs.firstOrNull { it.id == BACKUP_JOB_ID }
-        if (existingJob != null && existingJob.intervalMillis == intervalMs) {
+        if (existingJob != null && existingJob.intervalMillis == intervalMs && existingJob.isPersisted) {
             return
         }
 
@@ -93,6 +96,7 @@ object BackupScheduler {
         val jobInfo = JobInfo.Builder(BACKUP_JOB_ID, component)
             .setPeriodic(intervalMs)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_NONE)
+            .setPersisted(true)
             .build()
 
         scheduler.schedule(jobInfo)
@@ -100,7 +104,7 @@ object BackupScheduler {
 
     /**
      * Checks on app startup whether an automatic scheduled backup is due and runs it
-     * in the background if the configured interval has elapsed since [AppPreferences.lastBackupTimestamp].
+     * in the background if the configured interval has elapsed since [AppPreferences.lastAutoBackupTimestamp].
      */
     fun checkAndRunOverdueBackupIfNeeded(context: Context) {
         val appContext = context.applicationContext
@@ -113,10 +117,10 @@ object BackupScheduler {
         syncSchedule(appContext)
 
         val intervalMs = frequency.intervalHours.toLong() * 3_600_000L
-        val lastBackup = prefs.lastBackupTimestamp.value ?: 0L
+        val lastAutoBackup = prefs.lastAutoBackupTimestamp.value ?: 0L
         val now = System.currentTimeMillis()
 
-        if (now - lastBackup >= intervalMs) {
+        if (now - lastAutoBackup >= intervalMs) {
             backgroundScope.launch {
                 runCatching {
                     BackupManager(appContext).exportBackupToDirectory(
@@ -124,9 +128,10 @@ object BackupScheduler {
                         isScheduledAutoBackup = true,
                         maxRetainedFiles = prefs.backupMaxRetainedFiles.value
                     )
+                }.onFailure { err ->
+                    prefs.recordBackupFailure("Auto-backup failed: ${err.message ?: "Unknown error"}")
                 }
             }
         }
     }
 }
-

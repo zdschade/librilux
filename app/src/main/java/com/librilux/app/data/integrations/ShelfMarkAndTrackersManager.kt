@@ -344,6 +344,22 @@ class ShelfMarkAndTrackersManager(
         saveShelfMarkRequestHistory(updated)
     }
 
+    fun restoreShelfMarkRequestHistory(
+        incoming: List<ShelfMarkRequestItem>,
+        overwrite: Boolean
+    ) {
+        if (overwrite) {
+            saveShelfMarkRequestHistory(incoming.sortedByDescending { it.requestedAt })
+        } else {
+            val existing = loadShelfMarkRequestHistory()
+            val byId = LinkedHashMap<String, ShelfMarkRequestItem>()
+            for (item in (existing + incoming).sortedByDescending { it.requestedAt }) {
+                byId.putIfAbsent(item.id, item)
+            }
+            saveShelfMarkRequestHistory(byId.values.toList())
+        }
+    }
+
     // =========================================================================
     // 2. STORYGRAPH & GOODREADS CSV IMPORT & EXPORT + BOOK METADATA SYNC
     // =========================================================================

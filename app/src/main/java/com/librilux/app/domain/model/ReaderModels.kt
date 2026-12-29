@@ -69,7 +69,20 @@ data class ReaderSettings(
     val textBrightnessPercent: Int = 100, // 45..100
     val immersiveFullscreen: Boolean = true, // Hide status & nav bars by default
     val pdfInvertInDarkMode: Boolean = false
-)
+) {
+    /**
+     * Clamps numeric typography and layout properties into safe bounds (used when restoring backups).
+     */
+    fun sanitized(): ReaderSettings = copy(
+        fontSizeSp = if (fontSizeSp.isFinite()) fontSizeSp.coerceIn(12f, 32f) else 18f,
+        lineHeightMultiplier = if (lineHeightMultiplier.isFinite()) lineHeightMultiplier.coerceIn(1.1f, 2.2f) else 1.55f,
+        paragraphSpacingDp = paragraphSpacingDp.coerceIn(0, 28),
+        horizontalMarginDp = horizontalMarginDp.coerceIn(8, 48),
+        topMarginDp = topMarginDp.coerceIn(0, 64),
+        bottomMarginDp = bottomMarginDp.coerceIn(0, 64),
+        textBrightnessPercent = textBrightnessPercent.coerceIn(45, 100)
+    )
+}
 
 /**
  * Bitflag constants for inline rich text formatting (`<b>`, `<i>`, `<u>`, `<s>`, `<code>`, etc.).

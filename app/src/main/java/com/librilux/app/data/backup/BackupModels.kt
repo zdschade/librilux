@@ -1,7 +1,10 @@
 package com.librilux.app.data.backup
 
+import com.librilux.app.data.integrations.ShelfMarkRequestItem
 import com.librilux.app.domain.model.ReaderSettings
 import kotlinx.serialization.Serializable
+
+const val CURRENT_BACKUP_SCHEMA_VERSION = 3
 
 /**
  * Frequency options for scheduled automatic reading-data backups.
@@ -24,7 +27,7 @@ enum class BackupImportMode(val label: String, val description: String) {
     ),
     OVERWRITE(
         label = "Overwrite",
-        description = "Overwrites local reading progress and shelves for matched books with the backup file's values."
+        description = "Replaces reading progress, metadata, shelves, bookmarks, and highlights for books in the backup, and replaces all reading statistics."
     )
 }
 
@@ -35,7 +38,7 @@ enum class BackupImportMode(val label: String, val description: String) {
  */
 @Serializable
 data class LibriluxBackupPayload(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = CURRENT_BACKUP_SCHEMA_VERSION,
     val appVersion: String = "1.0.0",
     val exportedAt: Long = System.currentTimeMillis(),
     val preferences: BackupPreferencesRecord? = null,
@@ -45,7 +48,8 @@ data class LibriluxBackupPayload(
     val bookmarks: List<BackupBookmarkRecord> = emptyList(),
     val highlights: List<BackupHighlightRecord> = emptyList(),
     val readingStatsBuckets: List<BackupReadingStatsBucket> = emptyList(),
-    val bookCompletions: List<BackupBookCompletionRecord> = emptyList()
+    val bookCompletions: List<BackupBookCompletionRecord> = emptyList(),
+    val shelfMarkHistory: List<ShelfMarkRequestItem> = emptyList()
 )
 
 @Serializable
@@ -85,7 +89,11 @@ data class BackupPreferencesRecord(
     val sortOrderName: String = "ASC",
     val groupBySeries: Boolean = false,
     val reopenLastBookOnStartup: Boolean = true,
-    val readerSettings: ReaderSettings = ReaderSettings()
+    val readerSettings: ReaderSettings = ReaderSettings(),
+    val statsChartTypeName: String? = null,
+    val storyGraphEnabled: Boolean? = null,
+    val goodreadsEnabled: Boolean? = null,
+    val autoPromptTrackerSyncOnFinish: Boolean? = null
 )
 
 @Serializable
@@ -111,7 +119,8 @@ data class BackupBookRecord(
     val isFinished: Boolean = false,
     val addedAt: Long = 0L,
     val lastReadAt: Long? = null,
-    val shelfNames: List<String> = emptyList()
+    val shelfNames: List<String> = emptyList(),
+    val externalIdsJson: String? = null
 )
 
 @Serializable
@@ -122,6 +131,9 @@ data class BackupArchivedProgressRecord(
     val author: String,
     val seriesName: String? = null,
     val seriesIndex: Double? = null,
+    val releaseDate: String? = null,
+    val externalIdsJson: String? = null,
+    val shelfNames: List<String> = emptyList(),
     val progressPercent: Float = 0f,
     val currentChapter: Int = 0,
     val currentOffset: Int = 0,

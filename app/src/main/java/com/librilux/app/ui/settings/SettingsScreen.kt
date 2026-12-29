@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -60,6 +62,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     uiState: SettingsUiState,
@@ -247,14 +250,16 @@ fun SettingsScreen(
                     color = colors.inkMuted
                 )
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     TechnicalBadge(text = "${uiState.totalBooksCount} Books")
                     TechnicalBadge(text = "${uiState.totalShelvesCount} Shelves")
                     TechnicalBadge(text = "${uiState.totalBookmarksCount} Bookmarks")
                     TechnicalBadge(text = "${uiState.totalHighlightsCount} Highlights")
+                    TechnicalBadge(text = "${uiState.totalStatsBucketsCount} Stat Logs")
                 }
 
                 Row(
@@ -330,6 +335,15 @@ fun SettingsScreen(
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.accentOrange
+                        )
+                    }
+
+                    if (!uiState.lastBackupError.isNullOrBlank()) {
+                        DotMatrixDivider()
+                        Text(
+                            text = "Last backup error: ${uiState.lastBackupError}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentRed
                         )
                     }
                 }
@@ -643,7 +657,7 @@ fun SettingsScreen(
     if (pendingOverwriteFromFolder || overwriteFileUri != null) {
         IndustrialConfirmDialog(
             title = "Overwrite Reading Data",
-            message = "This will replace your current reading progress, shelf assignments, and all reading statistics with data from the backup. This cannot be undone.",
+            message = "This will replace reading progress, metadata, shelves, bookmarks, and highlights for books in the backup, and replace all reading statistics. This cannot be undone.",
             confirmLabel = "Overwrite",
             onDismiss = {
                 pendingOverwriteFromFolder = false

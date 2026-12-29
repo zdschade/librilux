@@ -98,10 +98,22 @@ class AppPreferences(context: Context) {
     )
     val lastBackupTimestamp: StateFlow<Long?> = _lastBackupTimestamp.asStateFlow()
 
+    // Seed from lastBackupTimestamp if absent so upgrading doesn't trigger an unexpected immediate backup
+    private val _lastAutoBackupTimestamp = MutableStateFlow(
+        prefs.getLong(KEY_LAST_AUTO_BACKUP_TIMESTAMP, -1L).takeIf { it > 0L }
+            ?: prefs.getLong(KEY_LAST_BACKUP_TIMESTAMP, -1L).takeIf { it > 0L }
+    )
+    val lastAutoBackupTimestamp: StateFlow<Long?> = _lastAutoBackupTimestamp.asStateFlow()
+
     private val _lastBackupSummary = MutableStateFlow(
         prefs.getString(KEY_LAST_BACKUP_SUMMARY, null)
     )
     val lastBackupSummary: StateFlow<String?> = _lastBackupSummary.asStateFlow()
+
+    private val _lastBackupError = MutableStateFlow(
+        prefs.getString(KEY_LAST_BACKUP_ERROR, null)
+    )
+    val lastBackupError: StateFlow<String?> = _lastBackupError.asStateFlow()
 
     // --- Stage 4 Groundwork: OPDS, ShelfMark, and Book Tracker Settings ---
     private val _opdsServerUrl = MutableStateFlow(prefs.getString(KEY_OPDS_SERVER_URL, "") ?: "")
@@ -159,7 +171,9 @@ class AppPreferences(context: Context) {
             }.getOrDefault(BackupFrequency.OFF)
             KEY_BACKUP_MAX_RETAINED -> _backupMaxRetainedFiles.value = sp.getInt(KEY_BACKUP_MAX_RETAINED, 10).coerceIn(1, 50)
             KEY_LAST_BACKUP_TIMESTAMP -> _lastBackupTimestamp.value = sp.getLong(KEY_LAST_BACKUP_TIMESTAMP, -1L).takeIf { it > 0L }
+            KEY_LAST_AUTO_BACKUP_TIMESTAMP -> _lastAutoBackupTimestamp.value = sp.getLong(KEY_LAST_AUTO_BACKUP_TIMESTAMP, -1L).takeIf { it > 0L }
             KEY_LAST_BACKUP_SUMMARY -> _lastBackupSummary.value = sp.getString(KEY_LAST_BACKUP_SUMMARY, null)
+            KEY_LAST_BACKUP_ERROR -> _lastBackupError.value = sp.getString(KEY_LAST_BACKUP_ERROR, null)
             KEY_OPDS_SERVER_URL -> _opdsServerUrl.value = sp.getString(KEY_OPDS_SERVER_URL, "") ?: ""
             KEY_OPDS_USERNAME -> _opdsUsername.value = sp.getString(KEY_OPDS_USERNAME, "") ?: ""
             KEY_OPDS_PASSWORD -> _opdsPassword.value = sp.getString(KEY_OPDS_PASSWORD, "") ?: ""
@@ -253,13 +267,29 @@ class AppPreferences(context: Context) {
         _backupMaxRetainedFiles.value = clamped
     }
 
-    fun recordBackupSuccess(timestampMs: Long, summary: String) {
-        prefs.edit()
+    fun recordBackupSuccess(
+        timestampMs: Long,
+        summary: String,
+        isAutoBackup: Boolean = false
+    ) {
+        val editor = prefs.edit()
             .putLong(KEY_LAST_BACKUP_TIMESTAMP, timestampMs)
             .putString(KEY_LAST_BACKUP_SUMMARY, summary)
-            .apply()
+            .remove(KEY_LAST_BACKUP_ERROR)
+        if (isAutoBackup) {
+            editor.putLong(KEY_LAST_AUTO_BACKUP_TIMESTAMP, timestampMs)
+            _lastAutoBackupTimestamp.value = timestampMs
+        }
+        editor.apply()
         _lastBackupTimestamp.value = timestampMs
         _lastBackupSummary.value = summary
+        _lastBackupError.value = null
+    }
+
+    fun recordBackupFailure(errorMessage: String) {
+        val clean = errorMessage.trim().ifEmpty { "Backup failed." }
+        prefs.edit().putString(KEY_LAST_BACKUP_ERROR, clean).apply()
+        _lastBackupError.value = clean
     }
 
     fun setOpdsConfig(serverUrl: String, username: String, password: String) {
@@ -349,9 +379,27 @@ class AppPreferences(context: Context) {
         }
     }
 
+    /**
+     * Clears the in-memory and persisted library snapshot (e.g. after a backup restore)
+     * so stale cached reading progress cannot overwrite freshly restored Room data.
+     */
+    fun clearCachedLibrarySnapshot() {
+        inMemoryLibrarySnapshot = null
+        prefs.edit().remove(KEY_CACHED_LIBRARY_SNAPSHOT_JSON).apply()
+    }
+
+    fun notifyBackupRestored() {
+        clearCachedLibrarySnapshot()
+        backupRestoreGeneration.incrementAndGet()
+    }
+
+    fun currentBackupRestoreGeneration(): Long = backupRestoreGeneration.get()
+
     companion object {
         @Volatile
         private var inMemoryLibrarySnapshot: CachedLibrarySnapshot? = null
+
+        private val backupRestoreGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
         private const val PREFS_NAME = "librilux_preferences"
         private const val KEY_LIBRARY_TREE_URI = "library_tree_uri"
@@ -368,7 +416,9 @@ class AppPreferences(context: Context) {
         private const val KEY_BACKUP_FREQUENCY = "backup_frequency"
         private const val KEY_BACKUP_MAX_RETAINED = "backup_max_retained_files"
         private const val KEY_LAST_BACKUP_TIMESTAMP = "last_backup_timestamp"
+        private const val KEY_LAST_AUTO_BACKUP_TIMESTAMP = "last_auto_backup_timestamp"
         private const val KEY_LAST_BACKUP_SUMMARY = "last_backup_summary"
+        private const val KEY_LAST_BACKUP_ERROR = "last_backup_error"
         private const val KEY_OPDS_SERVER_URL = "opds_server_url"
         private const val KEY_OPDS_USERNAME = "opds_username"
         private const val KEY_OPDS_PASSWORD = "opds_password"

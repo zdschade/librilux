@@ -4,11 +4,16 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
+import com.librilux.app.data.local.LibriluxDatabase
 import com.librilux.app.data.local.dao.BookDao
 import com.librilux.app.data.local.dao.ReaderDataDao
+import com.librilux.app.data.local.dao.ReadingStatsDao
+import com.librilux.app.data.local.dao.ShelfDao
 import com.librilux.app.data.local.entity.ArchivedProgressEntity
 import com.librilux.app.data.local.entity.BookEntity
+import com.librilux.app.data.local.entity.BookShelfCrossRef
 import com.librilux.app.data.local.entity.IgnoredFileEntity
+import com.librilux.app.data.local.entity.ShelfEntity
 import com.librilux.app.data.parser.BookMetadataParser
 import com.librilux.app.data.parser.SeriesHeuristics
 import com.librilux.app.domain.model.BookFormat
@@ -16,8 +21,11 @@ import com.librilux.app.domain.model.BookItem
 import com.librilux.app.domain.model.RemoveBookOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Manages all book file operations strictly inside the user's designated Library Directory.
@@ -31,8 +39,11 @@ import java.security.MessageDigest
 class LibraryStorageManager(
     private val context: Context,
     private val bookDao: BookDao,
-    private val readerDataDao: ReaderDataDao
+    private val readerDataDao: ReaderDataDao,
+    private val shelfDao: ShelfDao = LibriluxDatabase.getInstance(context).shelfDao(),
+    private val readingStatsDao: ReadingStatsDao = LibriluxDatabase.getInstance(context).readingStatsDao()
 ) {
+    private val json = Json { ignoreUnknownKeys = true }
 
     data class SyncResult(
         val scannedFiles: Int,
@@ -165,7 +176,7 @@ class LibraryStorageManager(
                 author = metadata.author,
                 seriesName = metadata.seriesName ?: archived?.seriesName,
                 seriesIndex = metadata.seriesIndex ?: archived?.seriesIndex,
-                releaseDate = metadata.releaseDate,
+                releaseDate = metadata.releaseDate ?: archived?.releaseDate,
                 addedAt = System.currentTimeMillis(),
                 lastReadAt = archived?.lastReadAt,
                 fileUri = uriStr,
@@ -179,10 +190,20 @@ class LibraryStorageManager(
                 currentOffset = archived?.currentOffset ?: 0,
                 totalLocations = metadata.totalLocations.coerceAtLeast(1),
                 isFinished = archived?.isFinished ?: false,
-                isDrmProtected = metadata.isDrmProtected
+                isDrmProtected = metadata.isDrmProtected,
+                externalIdsJson = archived?.externalIdsJson
             )
 
-            bookDao.insertBook(entity)
+            val insertedId = bookDao.insertBook(entity)
+            if (archived != null) {
+                applyArchivedRelationsAndRemapHash(
+                    bookId = insertedId,
+                    newFileHash = fileHash,
+                    bookTitle = entity.title,
+                    bookAuthor = entity.author,
+                    archived = archived
+                )
+            }
             addedCount++
         }
 
@@ -268,7 +289,7 @@ class LibraryStorageManager(
                 author = metadata.author,
                 seriesName = metadata.seriesName ?: archived?.seriesName,
                 seriesIndex = metadata.seriesIndex ?: archived?.seriesIndex,
-                releaseDate = metadata.releaseDate,
+                releaseDate = metadata.releaseDate ?: archived?.releaseDate,
                 addedAt = existingByUri?.addedAt ?: System.currentTimeMillis(),
                 lastReadAt = existingByUri?.lastReadAt ?: archived?.lastReadAt,
                 fileUri = destUriStr,
@@ -282,10 +303,21 @@ class LibraryStorageManager(
                 currentOffset = existingByUri?.currentOffset ?: archived?.currentOffset ?: 0,
                 totalLocations = metadata.totalLocations.coerceAtLeast(1),
                 isFinished = existingByUri?.isFinished ?: archived?.isFinished ?: false,
-                isDrmProtected = metadata.isDrmProtected
+                isDrmProtected = metadata.isDrmProtected,
+                externalIdsJson = existingByUri?.externalIdsJson ?: archived?.externalIdsJson
             )
 
-            bookDao.insertBook(entity)
+            val insertedId = bookDao.insertBook(entity)
+            if (archived != null) {
+                applyArchivedRelationsAndRemapHash(
+                    bookId = insertedId,
+                    newFileHash = fileHash,
+                    bookTitle = entity.title,
+                    bookAuthor = entity.author,
+                    archived = archived
+                )
+            }
+            insertedId
         }
     }
 
@@ -391,7 +423,7 @@ class LibraryStorageManager(
                 author = finalAuthor,
                 seriesName = finalSeriesName ?: archived?.seriesName,
                 seriesIndex = finalSeriesIndex ?: archived?.seriesIndex,
-                releaseDate = finalReleaseDate,
+                releaseDate = finalReleaseDate ?: archived?.releaseDate,
                 addedAt = existingByUri?.addedAt ?: System.currentTimeMillis(),
                 lastReadAt = existingByUri?.lastReadAt ?: archived?.lastReadAt,
                 fileUri = destUriStr,
@@ -405,10 +437,21 @@ class LibraryStorageManager(
                 currentOffset = existingByUri?.currentOffset ?: archived?.currentOffset ?: 0,
                 totalLocations = (parsedMeta?.totalLocations ?: 1).coerceAtLeast(1),
                 isFinished = existingByUri?.isFinished ?: archived?.isFinished ?: false,
-                isDrmProtected = parsedMeta?.isDrmProtected ?: false
+                isDrmProtected = parsedMeta?.isDrmProtected ?: false,
+                externalIdsJson = existingByUri?.externalIdsJson ?: archived?.externalIdsJson
             )
 
-            bookDao.insertBook(entity)
+            val insertedId = bookDao.insertBook(entity)
+            if (archived != null) {
+                applyArchivedRelationsAndRemapHash(
+                    bookId = insertedId,
+                    newFileHash = fileHash,
+                    bookTitle = entity.title,
+                    bookAuthor = entity.author,
+                    archived = archived
+                )
+            }
+            insertedId
         }
     }
 
@@ -417,6 +460,9 @@ class LibraryStorageManager(
         options: RemoveBookOptions
     ) = withContext(Dispatchers.IO) {
         if (options.keepReadingProgressAndNotes) {
+            val dbBook = bookDao.getBookWithShelvesById(book.id)
+            val shelfNames = dbBook?.shelves?.map { it.name }?.ifEmpty { null }
+                ?: book.shelves.map { it.name }.ifEmpty { null }
             bookDao.upsertArchivedProgress(
                 ArchivedProgressEntity(
                     fileHash = book.fileHash,
@@ -425,6 +471,9 @@ class LibraryStorageManager(
                     author = book.author,
                     seriesName = book.seriesName,
                     seriesIndex = book.seriesIndex,
+                    releaseDate = book.releaseDate,
+                    externalIdsJson = dbBook?.book?.externalIdsJson,
+                    shelfNamesJson = shelfNames?.let { json.encodeToString(it) },
                     progressPercent = book.progressPercent,
                     currentChapter = book.currentChapter,
                     currentOffset = book.currentOffset,
@@ -457,6 +506,59 @@ class LibraryStorageManager(
         }
 
         bookDao.deleteBookById(book.id)
+    }
+
+    /**
+     * Restores archived shelf assignments for a newly synced/imported book and remaps any
+     * bookmarks, highlights, reading stats, and completions if the book matched by Title+Author
+     * under a different SHA-256 hash.
+     */
+    private suspend fun applyArchivedRelationsAndRemapHash(
+        bookId: Long,
+        newFileHash: String,
+        bookTitle: String,
+        bookAuthor: String,
+        archived: ArchivedProgressEntity
+    ) {
+        val rawShelves = archived.shelfNamesJson
+        if (!rawShelves.isNullOrBlank()) {
+            val shelfNames = runCatching { json.decodeFromString<List<String>>(rawShelves) }.getOrDefault(emptyList())
+            if (shelfNames.isNotEmpty()) {
+                val existingByName = shelfDao.getAllShelvesOnce().associateBy(
+                    keySelector = { it.name.trim().lowercase(Locale.ROOT) },
+                    valueTransform = { it.id }
+                ).toMutableMap()
+                for (name in shelfNames) {
+                    val clean = name.trim()
+                    if (clean.isEmpty()) continue
+                    val key = clean.lowercase(Locale.ROOT)
+                    val shelfId = existingByName[key] ?: run {
+                        val inserted = shelfDao.insertShelf(ShelfEntity(name = clean))
+                        if (inserted > 0L) {
+                            existingByName[key] = inserted
+                            inserted
+                        } else {
+                            shelfDao.getAllShelvesOnce()
+                                .firstOrNull { it.name.trim().lowercase(Locale.ROOT) == key }?.id
+                        }
+                    }
+                    if (shelfId != null && shelfId > 0L) {
+                        shelfDao.assignBookToShelf(BookShelfCrossRef(bookId = bookId, shelfId = shelfId))
+                    }
+                }
+            }
+        }
+
+        if (archived.fileHash.isNotBlank() && archived.fileHash != newFileHash) {
+            readerDataDao.remapBookHashForBookmarks(archived.fileHash, newFileHash, bookId)
+            readerDataDao.remapBookHashForHighlights(archived.fileHash, newFileHash, bookId)
+            readingStatsDao.remapBookHash(
+                oldHash = archived.fileHash,
+                newHash = newFileHash,
+                bookTitle = bookTitle,
+                bookAuthor = bookAuthor
+            )
+        }
     }
 
     private fun collectBookFilesRecursively(

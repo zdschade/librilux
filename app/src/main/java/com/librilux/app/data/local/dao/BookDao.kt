@@ -92,6 +92,9 @@ interface BookDao {
     @Query("SELECT * FROM archived_progress WHERE fileHash = :fileHash OR normalizedTitleAuthor = :normalizedTitleAuthor LIMIT 1")
     suspend fun findArchivedProgress(fileHash: String, normalizedTitleAuthor: String): ArchivedProgressEntity?
 
+    @Query("SELECT * FROM archived_progress WHERE fileHash = :fileHash LIMIT 1")
+    suspend fun findArchivedProgressByHash(fileHash: String): ArchivedProgressEntity?
+
     @Query("SELECT * FROM archived_progress")
     suspend fun getAllArchivedProgressOnce(): List<ArchivedProgressEntity>
 

@@ -3,6 +3,8 @@
 
     <!-- Strictly used ONLY for Stage 4 integrations (OPDS, ShelfMark, StoryGraph/Goodreads) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Allows scheduled automatic offline backups to persist across device reboots -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".LibriluxApplication"

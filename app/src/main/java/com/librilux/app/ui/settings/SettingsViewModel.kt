@@ -37,12 +37,14 @@ data class SettingsUiState(
     val totalShelvesCount: Int = 0,
     val totalBookmarksCount: Int = 0,
     val totalHighlightsCount: Int = 0,
+    val totalStatsBucketsCount: Int = 0,
     val ignoredFilesCount: Int = 0,
     val backupDirectoryUri: String? = null,
     val backupFrequency: BackupFrequency = BackupFrequency.OFF,
     val backupMaxRetainedFiles: Int = 10,
     val lastBackupTimestamp: Long? = null,
     val lastBackupSummary: String? = null,
+    val lastBackupError: String? = null,
     val opdsServerUrl: String = "",
     val opdsUsername: String = "",
     val opdsPassword: String = "",
@@ -61,6 +63,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val bookDao = database.bookDao()
     private val shelfDao = database.shelfDao()
     private val readerDataDao = database.readerDataDao()
+    private val readingStatsDao = database.readingStatsDao()
     val preferences = AppPreferences(application)
     private val backupManager = BackupManager(application, database, preferences)
 
@@ -83,6 +86,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val shelvesCount: Int,
         val bookmarksCount: Int,
         val highlightsCount: Int,
+        val statsBucketsCount: Int,
         val ignoredCount: Int
     )
 
@@ -91,7 +95,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val frequency: BackupFrequency,
         val maxRetained: Int,
         val lastTimestamp: Long?,
-        val lastSummary: String?
+        val lastSummary: String?,
+        val lastError: String?
     )
 
     private data class IntegrationsPrefsBundle(
@@ -150,29 +155,55 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     )
 
     private val dbCountsFlow = combine(
-        bookDao.observeAllBooksWithShelves(),
-        shelfDao.observeAllShelves(),
-        readerDataDao.observeTotalBookmarkCount(),
-        readerDataDao.observeTotalHighlightCount(),
-        bookDao.observeIgnoredFileCount()
-    ) { books, shelves, bookmarks, highlights, ignored ->
+        combine(
+            bookDao.observeAllBooksWithShelves(),
+            shelfDao.observeAllShelves(),
+            readerDataDao.observeTotalBookmarkCount()
+        ) { books, shelves, bookmarks ->
+            Triple(books.size, shelves.size, bookmarks)
+        },
+        combine(
+            readerDataDao.observeTotalHighlightCount(),
+            readingStatsDao.observeTotalBucketCount(),
+            bookDao.observeIgnoredFileCount()
+        ) { highlights, statsBuckets, ignored ->
+            Triple(highlights, statsBuckets, ignored)
+        }
+    ) { partA, partB ->
         DbCountsBundle(
-            booksCount = books.size,
-            shelvesCount = shelves.size,
-            bookmarksCount = bookmarks,
-            highlightsCount = highlights,
-            ignoredCount = ignored
+            booksCount = partA.first,
+            shelvesCount = partA.second,
+            bookmarksCount = partA.third,
+            highlightsCount = partB.first,
+            statsBucketsCount = partB.second,
+            ignoredCount = partB.third
         )
     }
 
     private val backupPrefsFlow = combine(
-        preferences.backupDirectoryUri,
-        preferences.backupFrequency,
-        preferences.backupMaxRetainedFiles,
-        preferences.lastBackupTimestamp,
-        preferences.lastBackupSummary
-    ) { dir, freq, maxRetained, lastTs, lastSum ->
-        BackupPrefsBundle(dir, freq, maxRetained, lastTs, lastSum)
+        combine(
+            preferences.backupDirectoryUri,
+            preferences.backupFrequency,
+            preferences.backupMaxRetainedFiles
+        ) { dir, freq, maxRetained ->
+            Triple(dir, freq, maxRetained)
+        },
+        combine(
+            preferences.lastBackupTimestamp,
+            preferences.lastBackupSummary,
+            preferences.lastBackupError
+        ) { lastTs, lastSum, lastErr ->
+            Triple(lastTs, lastSum, lastErr)
+        }
+    ) { partA, partB ->
+        BackupPrefsBundle(
+            directoryUri = partA.first,
+            frequency = partA.second,
+            maxRetained = partA.third,
+            lastTimestamp = partB.first,
+            lastSummary = partB.second,
+            lastError = partB.third
+        )
     }
 
     private val integrationsPrefsFlow = combine(
@@ -232,12 +263,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             totalShelvesCount = counts.shelvesCount,
             totalBookmarksCount = counts.bookmarksCount,
             totalHighlightsCount = counts.highlightsCount,
+            totalStatsBucketsCount = counts.statsBucketsCount,
             ignoredFilesCount = counts.ignoredCount,
             backupDirectoryUri = backup.directoryUri,
             backupFrequency = backup.frequency,
             backupMaxRetainedFiles = backup.maxRetained,
             lastBackupTimestamp = backup.lastTimestamp,
             lastBackupSummary = backup.lastSummary,
+            lastBackupError = backup.lastError,
             opdsServerUrl = integrations.opdsUrl,
             opdsUsername = integrations.opdsUser,
             opdsPassword = integrations.opdsPass,
@@ -266,6 +299,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             backupMaxRetainedFiles = preferences.backupMaxRetainedFiles.value,
             lastBackupTimestamp = preferences.lastBackupTimestamp.value,
             lastBackupSummary = preferences.lastBackupSummary.value,
+            lastBackupError = preferences.lastBackupError.value,
             opdsServerUrl = preferences.opdsServerUrl.value,
             opdsUsername = preferences.opdsUsername.value,
             opdsPassword = preferences.opdsPassword.value,
@@ -348,7 +382,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             _isWorking.value = true
             val res = backupManager.exportBackupToUri(targetUri)
             res.onSuccess { out ->
-                _statusMessage.value = "Saved ${out.fileName} (${out.bookCount} books, ${out.bookmarkCount} bookmarks, ${out.highlightCount} highlights)"
+                _statusMessage.value = "Saved ${out.fileName} (${out.bookCount} books, ${out.bookmarkCount} bookmarks, ${out.highlightCount} highlights, ${out.statsBucketCount} stat logs)"
             }.onFailure { err ->
                 _statusMessage.value = "Export failed: ${err.message ?: "Unknown error"}"
             }
@@ -371,7 +405,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             )
             res.onSuccess { summary ->
                 val archivedNote = if (summary.archivedBooks > 0) " (+${summary.archivedBooks} archived for future sync)" else ""
-                _statusMessage.value = "Restored ${summary.matchedBooks} books$archivedNote, ${summary.shelvesRestored} shelves, ${summary.bookmarksRestored} bookmarks, ${summary.highlightsRestored} highlights."
+                val statsNote = if (summary.statsBucketsRestored > 0 || summary.bookCompletionsRestored > 0) {
+                    ", ${summary.statsBucketsRestored} stat logs, ${summary.bookCompletionsRestored} completions"
+                } else ""
+                _statusMessage.value = "Restored ${summary.matchedBooks} books$archivedNote, ${summary.shelvesRestored} shelves, ${summary.bookmarksRestored} bookmarks, ${summary.highlightsRestored} highlights$statsNote."
             }.onFailure { err ->
                 _statusMessage.value = "Import failed: ${err.message ?: "Invalid backup file"}"
             }
@@ -397,7 +434,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 restoreAppSettings = restoreAppSettings
             )
             res.onSuccess { summary ->
-                _statusMessage.value = "Restored from folder: ${summary.matchedBooks} books, ${summary.shelvesRestored} shelves, ${summary.bookmarksRestored} bookmarks, ${summary.highlightsRestored} highlights."
+                val statsNote = if (summary.statsBucketsRestored > 0 || summary.bookCompletionsRestored > 0) {
+                    ", ${summary.statsBucketsRestored} stat logs, ${summary.bookCompletionsRestored} completions"
+                } else ""
+                _statusMessage.value = "Restored from folder: ${summary.matchedBooks} books, ${summary.shelvesRestored} shelves, ${summary.bookmarksRestored} bookmarks, ${summary.highlightsRestored} highlights$statsNote."
             }.onFailure { err ->
                 _statusMessage.value = "Restore failed: ${err.message ?: "No backup found"}"
             }
@@ -407,16 +447,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun onBackupDirectorySelected(treeUri: Uri) {
         val app = getApplication<Application>()
-        runCatching {
+        val persisted = runCatching {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             app.contentResolver.takePersistableUriPermission(treeUri, flags)
-        }
+            true
+        }.getOrDefault(false)
         preferences.setBackupDirectoryUri(treeUri.toString())
         if (preferences.backupFrequency.value == BackupFrequency.OFF) {
             preferences.setBackupFrequency(BackupFrequency.DAILY)
         }
         BackupScheduler.syncSchedule(app)
-        _statusMessage.value = "Backup folder configured."
+        _statusMessage.value = if (persisted) {
+            "Backup folder configured."
+        } else {
+            "Backup folder set, but Android did not grant persistent access — automatic backups may stop after restart."
+        }
     }
 
     fun setBackupFrequency(frequency: BackupFrequency) {
@@ -448,7 +493,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 maxRetainedFiles = preferences.backupMaxRetainedFiles.value
             )
             res.onSuccess { out ->
-                _statusMessage.value = "Saved ${out.fileName} to backup folder (${out.bookCount} books)."
+                _statusMessage.value = "Saved ${out.fileName} to backup folder (${out.bookCount} books, ${out.statsBucketCount} stat logs)."
             }.onFailure { err ->
                 _statusMessage.value = "Folder backup failed: ${err.message ?: "Unable to write"}"
             }

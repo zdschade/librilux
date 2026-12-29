@@ -32,7 +32,7 @@ import com.librilux.app.data.local.entity.ShelfEntity
         ReadingStatsBucketEntity::class,
         BookCompletionEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class LibriluxDatabase : RoomDatabase() {
@@ -94,6 +94,14 @@ abstract class LibriluxDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `archived_progress` ADD COLUMN `releaseDate` TEXT")
+                db.execSQL("ALTER TABLE `archived_progress` ADD COLUMN `externalIdsJson` TEXT")
+                db.execSQL("ALTER TABLE `archived_progress` ADD COLUMN `shelfNamesJson` TEXT")
+            }
+        }
+
         fun getInstance(context: Context): LibriluxDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -101,7 +109,7 @@ abstract class LibriluxDatabase : RoomDatabase() {
                     LibriluxDatabase::class.java,
                     "librilux.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

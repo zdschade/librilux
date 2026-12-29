@@ -132,6 +132,12 @@ interface ReadingStatsDao {
     @Query("DELETE FROM reading_stats_buckets")
     suspend fun deleteAllBuckets()
 
+    @Query("SELECT * FROM reading_stats_buckets WHERE bookHash = :bookHash")
+    suspend fun getBucketsForBookHash(bookHash: String): List<ReadingStatsBucketEntity>
+
+    @Query("DELETE FROM reading_stats_buckets WHERE bookHash = :bookHash")
+    suspend fun deleteBucketsForBookHash(bookHash: String)
+
     // --- Book Completions ---
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -139,6 +145,18 @@ interface ReadingStatsDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertCompletionsIfAbsent(events: List<BookCompletionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCompletion(event: BookCompletionEntity): Long
+
+    @Query("SELECT * FROM book_completion_events WHERE bookHash = :bookHash AND completedDateIso = :completedDateIso LIMIT 1")
+    suspend fun getCompletion(bookHash: String, completedDateIso: String): BookCompletionEntity?
+
+    @Query("SELECT * FROM book_completion_events WHERE bookHash = :bookHash")
+    suspend fun getCompletionsForBookHash(bookHash: String): List<BookCompletionEntity>
+
+    @Query("DELETE FROM book_completion_events WHERE bookHash = :bookHash")
+    suspend fun deleteCompletionsForBookHash(bookHash: String)
 
     @Query(
         """
@@ -168,5 +186,73 @@ interface ReadingStatsDao {
     suspend fun clearAllStats() {
         deleteAllBuckets()
         deleteAllCompletions()
+    }
+
+    /**
+     * Remaps all reading stat buckets and book completions from [oldHash] to [newHash],
+     * coalescing overlapping hourly buckets via max so no reading time/pages/words are double-counted.
+     */
+    @Transaction
+    suspend fun remapBookHash(
+        oldHash: String,
+        newHash: String,
+        bookTitle: String,
+        bookAuthor: String
+    ) {
+        if (oldHash.isBlank() || newHash.isBlank() || oldHash == newHash) return
+
+        val oldBuckets = getBucketsForBookHash(oldHash)
+        if (oldBuckets.isNotEmpty()) {
+            val existingNewBySlot = getBucketsForBookHash(newHash).associateBy { it.dateIso to it.hourOfDay }
+            val merged = oldBuckets.map { old ->
+                val target = existingNewBySlot[old.dateIso to old.hourOfDay]
+                if (target != null) {
+                    target.copy(
+                        bookTitle = bookTitle.ifBlank { target.bookTitle.ifBlank { old.bookTitle } },
+                        bookAuthor = bookAuthor.ifBlank { target.bookAuthor.ifBlank { old.bookAuthor } },
+                        readingTimeMs = maxOf(target.readingTimeMs, old.readingTimeMs),
+                        pagesRead = maxOf(target.pagesRead, old.pagesRead),
+                        wordsRead = maxOf(target.wordsRead, old.wordsRead),
+                        wordsHighlighted = maxOf(target.wordsHighlighted, old.wordsHighlighted),
+                        updatedAt = maxOf(target.updatedAt, old.updatedAt)
+                    )
+                } else {
+                    old.copy(
+                        bookHash = newHash,
+                        bookTitle = bookTitle.ifBlank { old.bookTitle },
+                        bookAuthor = bookAuthor.ifBlank { old.bookAuthor }
+                    )
+                }
+            }
+            upsertBuckets(merged)
+            deleteBucketsForBookHash(oldHash)
+        }
+
+        val oldCompletions = getCompletionsForBookHash(oldHash)
+        if (oldCompletions.isNotEmpty()) {
+            for (old in oldCompletions) {
+                val existing = getCompletion(newHash, old.completedDateIso)
+                if (existing != null) {
+                    upsertCompletion(
+                        existing.copy(
+                            bookTitle = bookTitle.ifBlank { existing.bookTitle.ifBlank { old.bookTitle } },
+                            bookAuthor = bookAuthor.ifBlank { existing.bookAuthor.ifBlank { old.bookAuthor } },
+                            totalReadingTimeMs = maxOf(existing.totalReadingTimeMs, old.totalReadingTimeMs),
+                            updatedAt = maxOf(existing.updatedAt, old.updatedAt)
+                        )
+                    )
+                } else {
+                    insertCompletionIfAbsent(
+                        old.copy(
+                            id = 0,
+                            bookHash = newHash,
+                            bookTitle = bookTitle.ifBlank { old.bookTitle },
+                            bookAuthor = bookAuthor.ifBlank { old.bookAuthor }
+                        )
+                    )
+                }
+            }
+            deleteCompletionsForBookHash(oldHash)
+        }
     }
 }

@@ -52,6 +52,7 @@ import com.librilux.app.ui.library.IndustrialToggleRow
 import com.librilux.app.ui.library.LibraryViewModel
 import com.librilux.app.ui.theme.DotMatrixDivider
 import com.librilux.app.ui.theme.IndustrialButton
+import com.librilux.app.ui.theme.IndustrialConfirmDialog
 import com.librilux.app.ui.theme.LibriluxTheme
 import com.librilux.app.ui.theme.TechnicalBadge
 import java.net.URLDecoder
@@ -76,6 +77,9 @@ fun SettingsScreen(
     var importFromBackupFolder by remember { mutableStateOf(false) }
     var selectedImportMode by remember { mutableStateOf(BackupImportMode.SMART_MERGE) }
     var restoreSettingsOnImport by remember { mutableStateOf(true) }
+    var showResetReaderDefaultsConfirm by remember { mutableStateOf(false) }
+    var pendingOverwriteFromFolder by remember { mutableStateOf(false) }
+    var pendingOverwriteBackupUri by remember { mutableStateOf<Uri?>(null) }
 
     val libraryFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -105,11 +109,15 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { sourceUri: Uri? ->
         if (sourceUri != null) {
-            viewModel.importBackupFromUri(
-                sourceUri = sourceUri,
-                mode = selectedImportMode,
-                restoreAppSettings = restoreSettingsOnImport
-            )
+            if (selectedImportMode == BackupImportMode.OVERWRITE) {
+                pendingOverwriteBackupUri = sourceUri
+            } else {
+                viewModel.importBackupFromUri(
+                    sourceUri = sourceUri,
+                    mode = selectedImportMode,
+                    restoreAppSettings = restoreSettingsOnImport
+                )
+            }
         }
     }
 
@@ -568,7 +576,7 @@ fun SettingsScreen(
                     )
                     IndustrialButton(
                         text = "Reset Defaults",
-                        onClick = viewModel::resetReaderSettingsToDefaults
+                        onClick = { showResetReaderDefaultsConfirm = true }
                     )
                 }
             }
@@ -603,12 +611,58 @@ fun SettingsScreen(
             onConfirm = {
                 showImportOptionsModal = false
                 if (importFromBackupFolder) {
-                    viewModel.importLatestFromBackupFolder(
-                        mode = selectedImportMode,
-                        restoreAppSettings = restoreSettingsOnImport
-                    )
+                    if (selectedImportMode == BackupImportMode.OVERWRITE) {
+                        pendingOverwriteFromFolder = true
+                    } else {
+                        viewModel.importLatestFromBackupFolder(
+                            mode = selectedImportMode,
+                            restoreAppSettings = restoreSettingsOnImport
+                        )
+                    }
                 } else {
                     importBackupFileLauncher.launch(arrayOf("application/json", "*/*"))
+                }
+            }
+        )
+    }
+
+    if (showResetReaderDefaultsConfirm) {
+        IndustrialConfirmDialog(
+            title = "Reset Reader Settings",
+            message = "Reset all reader theme, font, spacing, and margin settings back to their defaults?",
+            confirmLabel = "Reset",
+            onDismiss = { showResetReaderDefaultsConfirm = false },
+            onConfirm = {
+                showResetReaderDefaultsConfirm = false
+                viewModel.resetReaderSettingsToDefaults()
+            }
+        )
+    }
+
+    val overwriteFileUri = pendingOverwriteBackupUri
+    if (pendingOverwriteFromFolder || overwriteFileUri != null) {
+        IndustrialConfirmDialog(
+            title = "Overwrite Reading Data",
+            message = "This will replace your current reading progress, shelf assignments, and all reading statistics with data from the backup. This cannot be undone.",
+            confirmLabel = "Overwrite",
+            onDismiss = {
+                pendingOverwriteFromFolder = false
+                pendingOverwriteBackupUri = null
+            },
+            onConfirm = {
+                if (pendingOverwriteFromFolder) {
+                    pendingOverwriteFromFolder = false
+                    viewModel.importLatestFromBackupFolder(
+                        mode = BackupImportMode.OVERWRITE,
+                        restoreAppSettings = restoreSettingsOnImport
+                    )
+                } else if (overwriteFileUri != null) {
+                    pendingOverwriteBackupUri = null
+                    viewModel.importBackupFromUri(
+                        sourceUri = overwriteFileUri,
+                        mode = BackupImportMode.OVERWRITE,
+                        restoreAppSettings = restoreSettingsOnImport
+                    )
                 }
             }
         )

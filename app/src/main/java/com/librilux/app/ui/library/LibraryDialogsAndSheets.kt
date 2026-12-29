@@ -44,6 +44,7 @@ import com.librilux.app.domain.model.Shelf
 import com.librilux.app.ui.theme.BookCoverThumbnail
 import com.librilux.app.ui.theme.DotMatrixDivider
 import com.librilux.app.ui.theme.IndustrialButton
+import com.librilux.app.ui.theme.IndustrialConfirmDialog
 import com.librilux.app.ui.theme.LibriluxTheme
 import com.librilux.app.ui.theme.TechnicalBadge
 import kotlin.math.roundToInt
@@ -583,6 +584,7 @@ fun ShelfManageDialog(
 ) {
     val colors = LibriluxTheme.colors
     var newShelfName by remember { mutableStateOf("") }
+    var shelfPendingDelete by remember { mutableStateOf<Shelf?>(null) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -672,7 +674,7 @@ fun ShelfManageDialog(
                                 }
                                 IndustrialButton(
                                     text = "Delete",
-                                    onClick = { onDeleteShelf(shelf.id) },
+                                    onClick = { shelfPendingDelete = shelf },
                                     isDestructive = true
                                 )
                             }
@@ -681,6 +683,42 @@ fun ShelfManageDialog(
                 }
             }
         }
+    }
+
+    val pendingShelf = shelfPendingDelete
+    if (pendingShelf != null) {
+        IndustrialConfirmDialog(
+            title = "Delete Shelf",
+            message = "Are you sure you want to delete this shelf? Your books will stay in your library.",
+            confirmLabel = "Delete",
+            onDismiss = { shelfPendingDelete = null },
+            onConfirm = {
+                onDeleteShelf(pendingShelf.id)
+                shelfPendingDelete = null
+            },
+            previewContent = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                        .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                        .padding(10.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = pendingShelf.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.inkPrimary
+                        )
+                        Text(
+                            text = if (pendingShelf.bookCount == 1) "1 book" else "${pendingShelf.bookCount} books",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted
+                        )
+                    }
+                }
+            }
+        )
     }
 }
 

@@ -69,6 +69,7 @@ import com.librilux.app.data.integrations.ShelfMarkRequestItem
 import com.librilux.app.data.integrations.TrackerReadingStatus
 import com.librilux.app.ui.theme.DotMatrixDivider
 import com.librilux.app.ui.theme.IndustrialButton
+import com.librilux.app.ui.theme.IndustrialConfirmDialog
 import com.librilux.app.ui.theme.LibriluxTheme
 import com.librilux.app.ui.theme.LogoPlaceholder
 import com.librilux.app.ui.theme.PhosphorGreen
@@ -989,6 +990,7 @@ private fun ShelfMarkTabContent(
 ) {
     val colors = LibriluxTheme.colors
     val formats = listOf("EPUB", "AZW3", "MOBI", "PDF")
+    var requestPendingDelete by remember { mutableStateOf<ShelfMarkRequestItem?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1187,10 +1189,59 @@ private fun ShelfMarkTabContent(
             ) { req ->
                 ShelfMarkHistoryRow(
                     item = req,
-                    onDelete = { viewModel.deleteShelfMarkRequestHistoryItem(req.id) }
+                    onDelete = { requestPendingDelete = req }
                 )
             }
         }
+    }
+
+    val pendingReq = requestPendingDelete
+    if (pendingReq != null) {
+        IndustrialConfirmDialog(
+            title = "Delete Request",
+            message = "Remove this request from your local history? This cannot be undone.",
+            confirmLabel = "Delete",
+            onDismiss = { requestPendingDelete = null },
+            onConfirm = {
+                viewModel.deleteShelfMarkRequestHistoryItem(pendingReq.id)
+                requestPendingDelete = null
+            },
+            previewContent = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                        .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                        .padding(10.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TechnicalBadge(text = pendingReq.preferredFormat, accent = true)
+                            TechnicalBadge(text = pendingReq.status)
+                        }
+                        Text(
+                            text = pendingReq.title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.inkPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (pendingReq.author.isNotBlank()) {
+                            Text(
+                                text = pendingReq.author,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        )
     }
 }
 
@@ -1251,6 +1302,7 @@ private fun ShelfMarkHistoryRow(
         IndustrialButton(
             text = "DEL",
             onClick = onDelete,
+            isDestructive = true,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
         )
     }

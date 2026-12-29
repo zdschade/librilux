@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.librilux.app.data.local.entity.BookmarkEntity
 import com.librilux.app.data.local.entity.HighlightEntity
 import com.librilux.app.data.storage.EpubImageCache
 import com.librilux.app.data.storage.PaginationLayoutKey
@@ -232,6 +233,7 @@ fun ReaderScreen(
     var showSearchModal by remember { mutableStateOf(false) }
     var pendingHighlightSelection by remember { mutableStateOf<PendingHighlightSelection?>(null) }
     var activeManagedHighlight by remember { mutableStateOf<HighlightEntity?>(null) }
+    var bookmarkPendingDelete by remember { mutableStateOf<BookmarkEntity?>(null) }
     var fullscreenImageEntryPath by remember { mutableStateOf<String?>(null) }
 
     // The "return to page" prompt is a convenience, not a modal: it retires itself after a
@@ -254,6 +256,7 @@ fun ReaderScreen(
         showSearchModal,
         pendingHighlightSelection != null,
         activeManagedHighlight != null,
+        bookmarkPendingDelete != null,
         fullscreenImageEntryPath != null
     ) {
         val window = (view.context as? Activity)?.window
@@ -670,7 +673,14 @@ fun ReaderScreen(
                         palette = palette,
                         onBack = handleBack,
                         onOpenStats = onOpenStats,
-                        onToggleBookmark = { viewModel.toggleBookmarkAtCurrentPosition() },
+                        onToggleBookmark = {
+                            val existingBookmark = uiState.currentPositionBookmark
+                            if (existingBookmark != null) {
+                                bookmarkPendingDelete = existingBookmark
+                            } else {
+                                viewModel.toggleBookmarkAtCurrentPosition()
+                            }
+                        },
                         onOpenSearch = { showSearchModal = true },
                         onOpenContents = {
                             navModalInitialTab = 0
@@ -808,6 +818,18 @@ fun ReaderScreen(
                 onDeleteHighlight = {
                     viewModel.deleteHighlight(managedHighlight.id)
                     activeManagedHighlight = null
+                }
+            )
+        }
+
+        val pendingBookmark = bookmarkPendingDelete
+        if (pendingBookmark != null) {
+            ConfirmDeleteBookmarkDialog(
+                bookmark = pendingBookmark,
+                onDismiss = { bookmarkPendingDelete = null },
+                onConfirmDelete = {
+                    viewModel.deleteBookmark(pendingBookmark.id)
+                    bookmarkPendingDelete = null
                 }
             )
         }
@@ -990,15 +1012,11 @@ private fun ReflowablePagedViewport(
                         if (hit != null) {
                             val (hitPara, absCharStart, absCharEnd) = hit
                             val chapterHighlights = uiState.highlights.filter { it.chapterIndex == hitPara.chapterIndex }
+                            val localStart = absCharStart - hitPara.charStartInChapter
+                            val localEnd = absCharEnd - hitPara.charStartInChapter
                             val tappedHighlight = chapterHighlights.firstOrNull { hl ->
-                                if (hl.endOffset > hl.startOffset) {
-                                    max(hl.startOffset, absCharStart) < min(hl.endOffset, absCharEnd)
-                                } else {
-                                    val idx = hitPara.text.indexOf(hl.selectedText, ignoreCase = true)
-                                    val localStart = absCharStart - hitPara.charStartInChapter
-                                    val localEnd = absCharEnd - hitPara.charStartInChapter
-                                    idx >= 0 && max(idx, localStart) < min(idx + hl.selectedText.length, localEnd)
-                                }
+                                val range = resolveHighlightLocalRange(hitPara, hl) ?: return@firstOrNull false
+                                max(range.first, localStart) < min(range.second, localEnd)
                             }
                             if (tappedHighlight != null) {
                                 onTapExistingHighlight(tappedHighlight)
@@ -1550,15 +1568,11 @@ private fun InfiniteScrollInteractiveParagraph(
                 detectTapGestures { tapPos ->
                     val layout = layoutResult
                     if (layout != null && chapterHighlights.isNotEmpty()) {
-                        val localChar = layout.getOffsetForPosition(tapPos)
-                        val absChar = para.charStartInChapter + localChar
+                        val localChar = layout.getOffsetForPosition(tapPos).coerceIn(0, para.text.length)
+                        val (localStart, localEnd) = findWordBoundsAt(para.text, localChar)
                         val tappedHighlight = chapterHighlights.firstOrNull { hl ->
-                            if (hl.endOffset > hl.startOffset && absChar in hl.startOffset..hl.endOffset) {
-                                true
-                            } else {
-                                val idx = para.text.indexOf(hl.selectedText, ignoreCase = true)
-                                idx >= 0 && localChar in idx..(idx + hl.selectedText.length)
-                            }
+                            val range = resolveHighlightLocalRange(para, hl) ?: return@firstOrNull false
+                            max(range.first, localStart) < min(range.second, localEnd)
                         }
                         if (tappedHighlight != null) {
                             onTapExistingHighlight(tappedHighlight)
@@ -2137,40 +2151,15 @@ private fun rememberFormattedAndHighlightedParagraph(
                     )
                 }
 
-                // 2. Saved user highlights (supports both chapter-wide cross-page char ranges & substring matches)
+                // 2. Saved user highlights (exact chapter char-range overlap; legacy paragraph-index fallback)
                 for (hl in chapterHighlights) {
+                    val range = resolveHighlightLocalRange(para, hl) ?: continue
                     val hlColor = parseHexColor(hl.colorHex).copy(alpha = 0.38f)
-                    var appliedByRange = false
-                    if (hl.endOffset > hl.startOffset) {
-                        val overlapStart = max(hl.startOffset, para.charStartInChapter)
-                        val overlapEnd = min(hl.endOffset, para.charEndInChapter)
-                        if (overlapEnd > overlapStart) {
-                            val localS = (overlapStart - para.charStartInChapter).coerceIn(0, text.length)
-                            val localE = (overlapEnd - para.charStartInChapter).coerceIn(0, text.length)
-                            if (localE > localS) {
-                                addStyle(
-                                    style = SpanStyle(background = hlColor),
-                                    start = localS,
-                                    end = localE
-                                )
-                                appliedByRange = true
-                            }
-                        }
-                    }
-                    if (!appliedByRange && hl.selectedText.length >= 2) {
-                        var searchStart = 0
-                        while (searchStart < text.length) {
-                            val idx = text.indexOf(hl.selectedText, startIndex = searchStart, ignoreCase = true)
-                            if (idx < 0) break
-                            val end = (idx + hl.selectedText.length).coerceAtMost(text.length)
-                            addStyle(
-                                style = SpanStyle(background = hlColor),
-                                start = idx,
-                                end = end
-                            )
-                            searchStart = end.coerceAtLeast(idx + 1)
-                        }
-                    }
+                    addStyle(
+                        style = SpanStyle(background = hlColor),
+                        start = range.first,
+                        end = range.second
+                    )
                 }
 
                 // 3. Active search query highlight
@@ -2208,4 +2197,37 @@ private fun rememberFormattedAndHighlightedParagraph(
             }
         }
     }
+}
+
+/**
+ * Resolves the local `[start, end)` character range within [para] covered by [hl],
+ * or `null` if [hl] does not overlap [para].
+ *
+ * Range-based highlights (`hl.endOffset > hl.startOffset`) strictly use their chapter-wide
+ * character span so duplicate occurrences of the same phrase elsewhere on the page or in the
+ * chapter are never highlighted. Legacy highlights without character offsets
+ * (`hl.endOffset <= hl.startOffset`, where `startOffset` stored `paragraphIndex`) fall back
+ * to matching at most the first occurrence within that paragraph only.
+ */
+internal fun resolveHighlightLocalRange(
+    para: PageParagraph,
+    hl: HighlightEntity
+): Pair<Int, Int>? {
+    if (para.chapterIndex != hl.chapterIndex || para.text.isEmpty()) return null
+
+    if (hl.endOffset > hl.startOffset) {
+        val overlapStart = max(hl.startOffset, para.charStartInChapter)
+        val overlapEnd = min(hl.endOffset, para.charEndInChapter)
+        if (overlapEnd <= overlapStart) return null
+        val localS = (overlapStart - para.charStartInChapter).coerceIn(0, para.text.length)
+        val localE = (overlapEnd - para.charStartInChapter).coerceIn(0, para.text.length)
+        return if (localE > localS) localS to localE else null
+    }
+
+    if (hl.selectedText.length < 2) return null
+    if (hl.startOffset >= 0 && para.paragraphIndex != hl.startOffset) return null
+    val idx = para.text.indexOf(hl.selectedText, ignoreCase = true)
+    if (idx < 0) return null
+    val end = (idx + hl.selectedText.length).coerceAtMost(para.text.length)
+    return if (end > idx) idx to end else null
 }

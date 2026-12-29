@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.librilux.app.R
 import com.librilux.app.data.storage.CoverBitmapCache
 import com.librilux.app.domain.model.BookFormat
@@ -364,6 +366,75 @@ fun BookCoverThumbnail(
                         color = colors.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Shared industrial confirmation dialog used for destructive actions across the app.
+ */
+@Composable
+fun IndustrialConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String = "Delete",
+    cancelLabel: String = "Cancel",
+    isDestructive: Boolean = true,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    previewContent: (@Composable ColumnScope.() -> Unit)? = null
+) {
+    val colors = LibriluxTheme.colors
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    width = 1.dp,
+                    color = if (isDestructive) colors.accentRed else colors.inkPrimary,
+                    shape = RoundedCornerShape(2.dp)
+                ),
+            color = colors.surface,
+            shape = RoundedCornerShape(2.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.inkPrimary
+                )
+
+                if (previewContent != null) {
+                    previewContent()
+                }
+
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkMuted
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                ) {
+                    IndustrialButton(
+                        text = cancelLabel,
+                        onClick = onDismiss
+                    )
+                    IndustrialButton(
+                        text = confirmLabel,
+                        onClick = onConfirm,
+                        isDestructive = isDestructive,
+                        isPrimary = !isDestructive
                     )
                 }
             }

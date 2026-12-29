@@ -4,7 +4,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.sp
+import com.librilux.app.data.local.entity.HighlightEntity
 import com.librilux.app.data.parser.BookContentParser
+import com.librilux.app.domain.PageParagraph
 import com.librilux.app.domain.ReaderPaginator
 import com.librilux.app.domain.model.BookChapter
 import com.librilux.app.domain.model.BookFormat
@@ -13,10 +15,12 @@ import com.librilux.app.domain.model.ChapterBlock
 import com.librilux.app.domain.model.ReaderSettings
 import com.librilux.app.domain.model.RichTextStyles
 import com.librilux.app.ui.reader.findWordBoundsAt
+import com.librilux.app.ui.reader.resolveHighlightLocalRange
 import com.librilux.app.ui.reader.selectFresherBookProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -790,6 +794,119 @@ class Stage2ReaderTest {
         assertEquals("~4m", state.estimatedChapterTimeLeftLabel)
         // On last page: 400 words remaining at 200 WPM = ~2m
         assertEquals("~2m", state.copy(currentPageIndex = 1).estimatedChapterTimeLeftLabel)
+    }
+
+    @Test
+    fun `resolveHighlightLocalRange highlights only the targeted phrase instance across paragraphs and within a paragraph`() {
+        val para0Text = "The storm arrived before dawn, and the storm raged all night."
+        val para1Text = "Later, the storm returned even stronger than before."
+        val para0 = PageParagraph(
+            chapterIndex = 0,
+            paragraphIndex = 0,
+            text = para0Text,
+            charStartInChapter = 0,
+            charEndInChapter = para0Text.length
+        )
+        val para1Base = para0Text.length + 1
+        val para1 = PageParagraph(
+            chapterIndex = 0,
+            paragraphIndex = 1,
+            text = para1Text,
+            charStartInChapter = para1Base,
+            charEndInChapter = para1Base + para1Text.length
+        )
+
+        // Highlight ONLY the second "the storm" in para0
+        val secondIdxInPara0 = para0Text.indexOf("the storm", ignoreCase = false)
+        assertTrue(secondIdxInPara0 > 0)
+        val hlInPara0 = HighlightEntity(
+            id = 1L,
+            bookId = 1L,
+            bookHash = "h",
+            bookTitle = "Book",
+            bookAuthor = "Author",
+            chapterIndex = 0,
+            startOffset = secondIdxInPara0,
+            endOffset = secondIdxInPara0 + "the storm".length,
+            selectedText = "the storm"
+        )
+
+        // para0 gets ONLY the exact second occurrence; para1 MUST NOT be highlighted even though it also contains "the storm"
+        assertEquals(secondIdxInPara0 to (secondIdxInPara0 + "the storm".length), resolveHighlightLocalRange(para0, hlInPara0))
+        assertNull(resolveHighlightLocalRange(para1, hlInPara0))
+
+        // Highlight ONLY "the storm" in para1
+        val idxInPara1 = para1Text.indexOf("the storm")
+        val hlInPara1 = hlInPara0.copy(
+            id = 2L,
+            startOffset = para1Base + idxInPara1,
+            endOffset = para1Base + idxInPara1 + "the storm".length
+        )
+        assertNull(resolveHighlightLocalRange(para0, hlInPara1))
+        assertEquals(idxInPara1 to (idxInPara1 + "the storm".length), resolveHighlightLocalRange(para1, hlInPara1))
+    }
+
+    @Test
+    fun `resolveHighlightLocalRange supports cross-page highlight and legacy paragraph-index highlight without leaking`() {
+        val slice1Text = "First half of a long sentence with magic words"
+        val slice2Text = "magic words continuing on the next page."
+        val otherParaText = "Unrelated paragraph that also mentions magic words."
+
+        val slice1 = PageParagraph(
+            chapterIndex = 0,
+            paragraphIndex = 2,
+            text = slice1Text,
+            charStartInChapter = 100,
+            charEndInChapter = 100 + slice1Text.length
+        )
+        val slice2Start = 100 + slice1Text.length + 1
+        val slice2 = PageParagraph(
+            chapterIndex = 0,
+            paragraphIndex = 2,
+            text = slice2Text,
+            charStartInChapter = slice2Start,
+            charEndInChapter = slice2Start + slice2Text.length
+        )
+        val otherParaStart = slice2Start + slice2Text.length + 1
+        val otherPara = PageParagraph(
+            chapterIndex = 0,
+            paragraphIndex = 3,
+            text = otherParaText,
+            charStartInChapter = otherParaStart,
+            charEndInChapter = otherParaStart + otherParaText.length
+        )
+
+        val crossPageHl = HighlightEntity(
+            id = 10L,
+            bookId = 1L,
+            bookHash = "h",
+            bookTitle = "Book",
+            bookAuthor = "Author",
+            chapterIndex = 0,
+            startOffset = 100 + slice1Text.indexOf("magic words"),
+            endOffset = slice2Start + "magic words".length,
+            selectedText = "magic words"
+        )
+        assertEquals(slice1Text.indexOf("magic words") to slice1Text.length, resolveHighlightLocalRange(slice1, crossPageHl))
+        assertEquals(0 to "magic words".length, resolveHighlightLocalRange(slice2, crossPageHl))
+        assertNull(resolveHighlightLocalRange(otherPara, crossPageHl))
+
+        // Legacy highlight (startOffset == endOffset == paragraphIndex 3) must match only paragraphIndex 3
+        val legacyHl = HighlightEntity(
+            id = 11L,
+            bookId = 1L,
+            bookHash = "h",
+            bookTitle = "Book",
+            bookAuthor = "Author",
+            chapterIndex = 0,
+            startOffset = 3,
+            endOffset = 3,
+            selectedText = "magic words"
+        )
+        assertNull(resolveHighlightLocalRange(slice1, legacyHl))
+        assertNull(resolveHighlightLocalRange(slice2, legacyHl))
+        val legacyIdx = otherParaText.indexOf("magic words")
+        assertEquals(legacyIdx to (legacyIdx + "magic words".length), resolveHighlightLocalRange(otherPara, legacyHl))
     }
 
     private fun sampleSeriesBook(id: Long, title: String, idx: Double) = BookItem(

@@ -121,11 +121,14 @@ data class ReaderUiState(
             }
         }
 
-    val isCurrentPositionBookmarked: Boolean
-        get() = bookmarks.any { b ->
+    val currentPositionBookmark: BookmarkEntity?
+        get() = bookmarks.firstOrNull { b ->
             b.chapterIndex == currentChapterIndex &&
                 kotlin.math.abs(b.textOffset - currentParagraphIndex) <= 2
         }
+
+    val isCurrentPositionBookmarked: Boolean
+        get() = currentPositionBookmark != null
 }
 
 class ReaderViewModel(application: Application) : AndroidViewModel(application) {
@@ -964,9 +967,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         paragraphIndex = priorPara,
                         pageNumber = priorPageIndex + 1
                     ),
-                    activeHighlightQuery = highlight.selectedText
+                    activeHighlightQuery = ""
                 )
             }
+        } else {
+            _uiState.update { it.copy(activeHighlightQuery = "") }
         }
         onPageChanged(targetPage, isJump = true)
     }

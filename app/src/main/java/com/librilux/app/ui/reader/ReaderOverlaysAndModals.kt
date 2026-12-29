@@ -105,6 +105,7 @@ import com.librilux.app.ui.library.IndustrialTextField
 import com.librilux.app.ui.library.IndustrialToggleRow
 import com.librilux.app.ui.theme.DotMatrixDivider
 import com.librilux.app.ui.theme.IndustrialButton
+import com.librilux.app.ui.theme.IndustrialConfirmDialog
 import com.librilux.app.ui.theme.LibriluxTheme
 import com.librilux.app.ui.theme.PitchBlack
 import com.librilux.app.ui.theme.TechnicalBadge
@@ -534,6 +535,8 @@ fun ReaderNavigationModal(
 ) {
     val colors = LibriluxTheme.colors
     var activeTab by remember { mutableIntStateOf(initialTab) }
+    var bookmarkPendingDelete by remember { mutableStateOf<BookmarkEntity?>(null) }
+    var highlightPendingDelete by remember { mutableStateOf<HighlightEntity?>(null) }
 
     // Keep at least one chapter of context above the current chapter when the TOC opens.
     val tocAnchorIndex = if (chapters.isEmpty()) {
@@ -693,7 +696,7 @@ fun ReaderNavigationModal(
                                                 )
                                                 IndustrialButton(
                                                     text = "Delete",
-                                                    onClick = { onDeleteBookmark(bm.id) },
+                                                    onClick = { bookmarkPendingDelete = bm },
                                                     isDestructive = true,
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                                                 )
@@ -760,7 +763,7 @@ fun ReaderNavigationModal(
                                                 }
                                                 IndustrialButton(
                                                     text = "Delete",
-                                                    onClick = { onDeleteHighlight(hl.id) },
+                                                    onClick = { highlightPendingDelete = hl },
                                                     isDestructive = true,
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
                                                 )
@@ -788,6 +791,30 @@ fun ReaderNavigationModal(
                 }
             }
         }
+    }
+
+    val pendingBookmark = bookmarkPendingDelete
+    if (pendingBookmark != null) {
+        ConfirmDeleteBookmarkDialog(
+            bookmark = pendingBookmark,
+            onDismiss = { bookmarkPendingDelete = null },
+            onConfirmDelete = {
+                onDeleteBookmark(pendingBookmark.id)
+                bookmarkPendingDelete = null
+            }
+        )
+    }
+
+    val pendingDelete = highlightPendingDelete
+    if (pendingDelete != null) {
+        ConfirmDeleteHighlightDialog(
+            highlight = pendingDelete,
+            onDismiss = { highlightPendingDelete = null },
+            onConfirmDelete = {
+                onDeleteHighlight(pendingDelete.id)
+                highlightPendingDelete = null
+            }
+        )
     }
 }
 
@@ -1298,6 +1325,7 @@ fun ManageHighlightDialog(
     var selectedColorHex by remember(highlight.id) { mutableStateOf(highlight.colorHex) }
     var note by remember(highlight.id) { mutableStateOf(highlight.note ?: "") }
     var copiedFeedback by remember(highlight.id) { mutableStateOf(false) }
+    var showDeleteConfirmation by remember(highlight.id) { mutableStateOf(false) }
 
     LaunchedEffect(copiedFeedback) {
         if (copiedFeedback) {
@@ -1406,10 +1434,7 @@ fun ManageHighlightDialog(
                 ) {
                     IndustrialButton(
                         text = "Delete Highlight",
-                        onClick = {
-                            onDeleteHighlight()
-                            onDismiss()
-                        },
+                        onClick = { showDeleteConfirmation = true },
                         isDestructive = true
                     )
 
@@ -1440,6 +1465,129 @@ fun ManageHighlightDialog(
             }
         }
     }
+
+    if (showDeleteConfirmation) {
+        ConfirmDeleteHighlightDialog(
+            highlight = highlight,
+            onDismiss = { showDeleteConfirmation = false },
+            onConfirmDelete = {
+                showDeleteConfirmation = false
+                onDeleteHighlight()
+                onDismiss()
+            }
+        )
+    }
+}
+
+/**
+ * Confirmation dialog shown before permanently deleting a highlight.
+ */
+@Composable
+fun ConfirmDeleteHighlightDialog(
+    highlight: HighlightEntity,
+    onDismiss: () -> Unit,
+    onConfirmDelete: () -> Unit
+) {
+    val colors = LibriluxTheme.colors
+    val hasNote = !highlight.note.isNullOrBlank()
+
+    IndustrialConfirmDialog(
+        title = "Delete Highlight",
+        message = if (hasNote) {
+            "Are you sure you want to delete this highlight and its note? This cannot be undone."
+        } else {
+            "Are you sure you want to delete this highlight? This cannot be undone."
+        },
+        confirmLabel = "Delete",
+        onDismiss = onDismiss,
+        onConfirm = onConfirmDelete,
+        previewContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                    .border(1.dp, parseHexColor(highlight.colorHex), RoundedCornerShape(2.dp))
+                    .padding(10.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "“${highlight.selectedText}”",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkPrimary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (hasNote) {
+                        Text(
+                            text = "Note: ${highlight.note}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentOrange,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    )
+}
+
+/**
+ * Confirmation dialog shown before permanently deleting a bookmark.
+ */
+@Composable
+fun ConfirmDeleteBookmarkDialog(
+    bookmark: BookmarkEntity,
+    onDismiss: () -> Unit,
+    onConfirmDelete: () -> Unit
+) {
+    val colors = LibriluxTheme.colors
+    val hasNote = !bookmark.note.isNullOrBlank()
+
+    IndustrialConfirmDialog(
+        title = "Delete Bookmark",
+        message = if (hasNote) {
+            "Are you sure you want to delete this bookmark and its note? This cannot be undone."
+        } else {
+            "Are you sure you want to delete this bookmark? This cannot be undone."
+        },
+        confirmLabel = "Delete",
+        onDismiss = onDismiss,
+        onConfirm = onConfirmDelete,
+        previewContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surfaceElevated, RoundedCornerShape(2.dp))
+                    .border(1.dp, colors.gridLine, RoundedCornerShape(2.dp))
+                    .padding(10.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "${bookmark.chapterTitle ?: "Chapter ${bookmark.chapterIndex + 1}"} • ${bookmark.progressPercent.roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accentOrange
+                    )
+                    Text(
+                        text = bookmark.snippet,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkPrimary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (hasNote) {
+                        Text(
+                            text = "Note: ${bookmark.note}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    )
 }
 
 /**
